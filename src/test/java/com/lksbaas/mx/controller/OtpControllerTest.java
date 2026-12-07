@@ -1,7 +1,9 @@
 package com.lksbaas.mx.controller;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.lksbaas.mx.model.Prospecto;
 import com.lksbaas.mx.service.impl.IMplEmailOtpService;
+import com.lksbaas.mx.service.security.SeguridadTransaccionalHelper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -30,6 +32,9 @@ class OtpControllerTest {
     @Mock
     private IMplEmailOtpService emailOtpService;
 
+    @Mock
+    private SeguridadTransaccionalHelper seguridadHelper;
+
     @InjectMocks
     private OtpController otpController;
 
@@ -41,8 +46,12 @@ class OtpControllerTest {
     }
 
     @Test
-    @DisplayName("sendOtp sin correo retorna 400")
+    @DisplayName("sendOtp sin correo en perfil autenticado retorna 400")
     void testSendOtp_SinCorreo() throws Exception {
+        Prospecto p = new Prospecto();
+        p.setCorreoElectronico("");
+        when(seguridadHelper.obtenerProspectoAutenticado()).thenReturn(p);
+
         mockMvc.perform(post("/otp/send")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(mapper.writeValueAsString(Map.of())))
@@ -50,25 +59,32 @@ class OtpControllerTest {
     }
 
     @Test
-    @DisplayName("sendOtp con correo valido retorna 200")
+    @DisplayName("sendOtp usa correo del usuario autenticado e ignora correo arbitrario del body")
     void testSendOtp_Exito() throws Exception {
+        Prospecto p = new Prospecto();
+        p.setCorreoElectronico("real@banca.com");
+        when(seguridadHelper.obtenerProspectoAutenticado()).thenReturn(p);
+
         mockMvc.perform(post("/otp/send")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(mapper.writeValueAsString(Map.of("email", "test@banca.com"))))
+                        .content(mapper.writeValueAsString(Map.of("email", "atacante@banca.com"))))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.email").value("test@banca.com"));
+                .andExpect(jsonPath("$.email").value("real@banca.com"));
 
-        verify(emailOtpService).sendOtp("test@banca.com");
+        verify(emailOtpService).sendOtp("real@banca.com");
     }
 
     @Test
     @DisplayName("verifyOtp con datos validos")
     void testVerifyOtp_Exito() throws Exception {
-        when(emailOtpService.verifyOtp("test@banca.com", 123456)).thenReturn(true);
+        Prospecto p = new Prospecto();
+        p.setCorreoElectronico("real@banca.com");
+        when(seguridadHelper.obtenerProspectoAutenticado()).thenReturn(p);
+        when(emailOtpService.verifyOtp("real@banca.com", 123456)).thenReturn(true);
 
         mockMvc.perform(post("/otp/verify")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(mapper.writeValueAsString(Map.of("email", "test@banca.com", "code", "123456"))))
+                        .content(mapper.writeValueAsString(Map.of("email", "atacante@banca.com", "code", "123456"))))
                 .andExpect(status().isOk())
                 .andExpect(content().string("true"));
     }

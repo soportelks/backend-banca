@@ -1,10 +1,13 @@
 package com.lksbaas.mx.service.impl;
 
 import com.lksbaas.mx.exception.ErrorOperacionException;
+import com.lksbaas.mx.service.security.IBitacoraCorreoService;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mail.javamail.MimeMessageHelper;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 
 import javax.mail.MessagingException;
@@ -33,8 +36,11 @@ public class IMplEmailOtpService {
 
     private final JavaMailSender mailSender;
 
-    public IMplEmailOtpService(JavaMailSender mailSender) {
+    private final IBitacoraCorreoService bitacoraCorreoService;
+
+    public IMplEmailOtpService(JavaMailSender mailSender, IBitacoraCorreoService bitacoraCorreoService) {
         this.mailSender = mailSender;
+        this.bitacoraCorreoService = bitacoraCorreoService;
     }
 
     private final Map<String, OtpData> otpStorage = new ConcurrentHashMap<>();
@@ -45,7 +51,30 @@ public class IMplEmailOtpService {
         String correo = normalizeEmail(email);
         int otp = generateOtp();
         otpStorage.put(correo, new OtpData(otp, LocalDateTime.now()));
-        sendEmailWithRetry(correo, otp, 1);
+        String usuario = resolverUsuarioContexto();
+        try {
+            sendEmailWithRetry(correo, otp, 1);
+            if (bitacoraCorreoService != null) {
+                bitacoraCorreoService.registrarResultado(
+                        usuario, correo, sender, "OTP_LEGACY", "Código de Verificación",
+                        true, 1, null, null, false);
+            }
+        } catch (RuntimeException e) {
+            if (bitacoraCorreoService != null) {
+                bitacoraCorreoService.registrarResultado(
+                        usuario, correo, sender, "OTP_LEGACY", "Código de Verificación",
+                        false, 2, null, e.getMessage(), false);
+            }
+            throw e;
+        }
+    }
+
+    private String resolverUsuarioContexto() {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth != null && auth.isAuthenticated() && auth.getName() != null && !"anonymousUser".equals(auth.getName())) {
+            return auth.getName();
+        }
+        return null;
     }
 
     private void sendEmailWithRetry(String email, int otp, int maxRetries) {

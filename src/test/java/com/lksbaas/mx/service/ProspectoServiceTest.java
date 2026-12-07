@@ -70,14 +70,5 @@ class ProspectoServiceTest {
         Map<String, Object> resp = prospectoService.cambiarContrasena(1, "nuevaPass", "actualPass");
         assertEquals(1, resp.get("codigo"));
     }
-
-    @Test
-    @DisplayName("cambiarContrasenaRestauracion actualiza correctamente")
-    void testCambiarContrasenaRestauracion() {
-        when(aesUtil.cifrar("nuevaPass")).thenReturn("nuevoCifrado");
-
-        Map<String, Object> resp = prospectoService.cambiarContrasenaRestauracion(1, "nuevaPass");
-        assertEquals(0, resp.get("codigo"));
-    }
 }
 

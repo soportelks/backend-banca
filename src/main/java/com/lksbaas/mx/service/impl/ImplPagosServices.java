@@ -1,6 +1,11 @@
 package com.lksbaas.mx.service.impl;
 
 import com.lksbaas.mx.exception.ErrorOperacionException;
+import com.lksbaas.mx.model.Prospecto;
+import com.lksbaas.mx.model.RequestParam;
+import com.lksbaas.mx.model.security.TipoTransaccionSeguridad;
+import com.lksbaas.mx.service.IDinamicoService;
+import com.lksbaas.mx.service.security.SeguridadTransaccionalHelper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.MediaType;
@@ -11,8 +16,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.lksbaas.mx.model.RequestParam;
-import com.lksbaas.mx.service.IDinamicoService;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.web.client.RestTemplate;
@@ -43,7 +46,6 @@ public class ImplPagosServices {
     private static final String KEY_CVE_CLIENTE = "cveCliente";
     private static final String KEY_CVE_SUCURSAL = "cveSucursal";
     private static final String KEY_MOVIMIENTOS = "movimientos";
-    private static final String KEY_NUMERO_CLIENTE = "numero_cliente";
     private static final String KEY_DESCRIPCION_ERROR = "descripcionError";
 
 
@@ -61,13 +63,22 @@ public class ImplPagosServices {
 
     private final ImplComicionesServices comiciones;
 
-    public ImplPagosServices(IDinamicoService service, ImplUtilsServices utils, ImplSaldoServices saldos, ImplFirmaServices firma, JdbcTemplate jdbcTemplate, ImplComicionesServices comiciones) {
+    private final SeguridadTransaccionalHelper seguridadHelper;
+
+    public ImplPagosServices(IDinamicoService service,
+                             ImplUtilsServices utils,
+                             ImplSaldoServices saldos,
+                             ImplFirmaServices firma,
+                             JdbcTemplate jdbcTemplate,
+                             ImplComicionesServices comiciones,
+                             SeguridadTransaccionalHelper seguridadHelper) {
         this.service = service;
         this.utils = utils;
         this.saldos = saldos;
         this.firma = firma;
         this.jdbcTemplate = jdbcTemplate;
         this.comiciones = comiciones;
+        this.seguridadHelper = seguridadHelper;
     }
 
     @Value("${url-pagos}")
@@ -104,15 +115,87 @@ public class ImplPagosServices {
 
     public String registrarSPEI(ObjectNode json) {
         try {
+            ObjectMapper mapper = new ObjectMapper();
+            Prospecto prospecto = seguridadHelper.obtenerProspectoAutenticado();
+            if (prospecto.getClabe() == null || prospecto.getClabe().isBlank()) {
+                ObjectNode respuesta = mapper.createObjectNode();
+                respuesta.put(KEY_CODIGO, "1");
+                respuesta.put(KEY_MENSAJE, "El cliente no cuenta con una CLABE ordenante asignada.");
+                return mapper.writeValueAsString(respuesta);
+            }
+
+            String tokenAutorizacion = json != null && json.hasNonNull("tokenAutorizacion")
+                    ? json.get("tokenAutorizacion").asText()
+                    : null;
+            seguridadHelper.exigirYConsumirAutorizacion(TipoTransaccionSeguridad.TRANSFERENCIA_SPEI, tokenAutorizacion);
+
+            if (json == null || !json.hasNonNull("pago") || !json.get("pago").isObject()) {
+                ObjectNode respuesta = mapper.createObjectNode();
+                respuesta.put(KEY_CODIGO, "1");
+                respuesta.put(KEY_MENSAJE, "Datos de la orden de pago no proporcionados.");
+                return mapper.writeValueAsString(respuesta);
+            }
+
             String fechaOperacion = utils.obtenerFechaOperacion().get("fechaOperacion");
             String claveRastreo = (String) utils.generarUltimaClaveRastreo().get("nuevaClave");
 
             ObjectNode pagoNode = (ObjectNode) json.get("pago");
-            ObjectNode clienteNode = (ObjectNode) json.get("cliente");
-            boolean montoValido = saldos.validarSaldo(clienteNode);
+            String numeroClienteReal = prospecto.getNumeroCliente().trim();
+            String clabeReal = prospecto.getClabe().trim();
+
+            if (!pagoNode.hasNonNull("monto")) {
+                ObjectNode respuesta = mapper.createObjectNode();
+                respuesta.put(KEY_CODIGO, "1");
+                respuesta.put(KEY_MENSAJE, "El monto de la transferencia es obligatorio.");
+                return mapper.writeValueAsString(respuesta);
+            }
+
+            BigDecimal montoPago = new BigDecimal(ImplFirmaServices.formatearMonto(pagoNode.get("monto").asText()));
+            if (montoPago.compareTo(BigDecimal.ZERO) <= 0) {
+                ObjectNode respuesta = mapper.createObjectNode();
+                respuesta.put(KEY_CODIGO, "1");
+                respuesta.put(KEY_MENSAJE, "El monto de la transferencia debe ser mayor a cero.");
+                return mapper.writeValueAsString(respuesta);
+            }
+
+            // Sobrescribir ordenante desde el usuario autenticado en el JWT (cierra suplantación de cuenta)
+            pagoNode.put("cuentaOrdenante", clabeReal);
+            pagoNode.put("tipoCuentaOrdenante", seguridadHelper.resolverTipoCuenta(clabeReal));
+            pagoNode.put("nombreOrdenante", seguridadHelper.resolverNombreOrdenante(prospecto));
+            if (clabeReal.startsWith("646")) {
+                pagoNode.put("institucionOperante", "90646");
+            }
+
+            // Calcular comisión y saldo mínimo en servidor antes de validar saldo y enviar a STP
+            Map<String, Object> comisionResponse = comiciones.obtenerComisionesPorNumeroCliente(numeroClienteReal);
+            if ((int) comisionResponse.get(KEY_CODIGO) != 0) {
+                throw new ErrorOperacionException(comisionResponse.get(KEY_MENSAJE).toString());
+            }
+
+            BigDecimal comisionSpei = BigDecimal.ZERO;
+            BigDecimal saldoMinimo = BigDecimal.ZERO;
+            boolean comisionStatus = false;
+            List<Map<String, Object>> comisiones = (List<Map<String, Object>>) comisionResponse.get("info");
+            if (comisiones != null && !comisiones.isEmpty()) {
+                Map<String, Object> primeraComision = comisiones.get(0);
+                comisionStatus = primeraComision.get("estatus") != null
+                        && Boolean.parseBoolean(primeraComision.get("estatus").toString());
+                if (comisionStatus) {
+                    if (primeraComision.get("comision_spei") != null) {
+                        BigDecimal base = new BigDecimal(primeraComision.get("comision_spei").toString());
+                        comisionSpei = base.add(base.multiply(new BigDecimal("0.16")))
+                                .setScale(2, RoundingMode.HALF_UP);
+                    }
+                    if (primeraComision.get("saldo_minimo") != null) {
+                        saldoMinimo = new BigDecimal(primeraComision.get("saldo_minimo").toString());
+                    }
+                }
+            }
+
+            BigDecimal totalRequerido = montoPago.add(comisionSpei).add(saldoMinimo);
+            boolean montoValido = saldos.validarSaldoCliente(numeroClienteReal, totalRequerido, 1);
 
             if (!montoValido) {
-                ObjectMapper mapper = new ObjectMapper();
                 ObjectNode respuesta = mapper.createObjectNode();
                 respuesta.put(KEY_CODIGO, "1");
                 respuesta.put(KEY_MENSAJE, "Saldo insuficiente para esta operacion");
@@ -124,7 +207,6 @@ public class ImplPagosServices {
             pagoNode.put("firma", firma.firmarDatos(firma.generarCadenaFirma(pagoNode)));
             String pagoEnviado = enviarPagos(pagoNode);
 
-            ObjectMapper mapper = new ObjectMapper();
             JsonNode resultado = mapper.readTree(pagoEnviado);
 
             // Regla STP: Solo se considera exitoso si STP retorna un ID positivo (> 0).
@@ -237,7 +319,7 @@ public class ImplPagosServices {
             // Construir el mapa de solicitud para enviar a enviarMovimientos
             Map<String, Object> requestMap = new HashMap<>();
             requestMap.put("ordenid", id);
-            requestMap.put(KEY_CVE_CLIENTE, clienteNode.get(KEY_DATOS).get(KEY_NUMERO_CLIENTE).asText());
+            requestMap.put(KEY_CVE_CLIENTE, numeroClienteReal);
             requestMap.put(KEY_USUARIO, usuarioMovimientos);
             requestMap.put(KEY_CVE_SUCURSAL, cveSucursal);
             requestMap.put(KEY_CVE_CAJA, cveCaja);
@@ -281,30 +363,11 @@ public class ImplPagosServices {
                                 : "Ocurrió un error al registrar los movimientos");
             }
 
-            Map<String, Object> comisionResponse = comiciones.obtenerComisionesPorNumeroCliente(
-                    clienteNode.get(KEY_DATOS).get(KEY_NUMERO_CLIENTE).asText());
-
-            // Validar si la consulta fue exitosa
-            if ((int) comisionResponse.get(KEY_CODIGO) != 0) {
-                // Manejar el error (puedes lanzar excepción o retornar mensaje)
-                throw new ErrorOperacionException(comisionResponse.get(KEY_MENSAJE).toString());
-            }
-
-            // Obtener la lista de comisiones desde "info"
-            List<Map<String, Object>> comisiones = (List<Map<String, Object>>) comisionResponse.get("info");
-
-            // Aquí puedes usar la comisión que necesites, por ejemplo la primera:
-            Map<String, Object> primeraComision = comisiones.get(0);
-            BigDecimal comisionSpei = new BigDecimal(primeraComision.get("comision_spei").toString());
-            boolean comisionStatus = Boolean.parseBoolean(primeraComision.get("estatus").toString());
-            comisionSpei = comisionSpei.add(comisionSpei.multiply(new BigDecimal("0.16")))
-                    .setScale(2, RoundingMode.HALF_UP);
-
-            // Validar si la comisión es null o igual a cero
+            // Validar si la comisión es mayor a cero y está activa
             if (comisionSpei.compareTo(BigDecimal.ZERO) > 0 && comisionStatus) {
                 // Construir el mapa de solicitud para enviar a enviarMovimientos
                 Map<String, Object> requestMapComiciones = new HashMap<>();
-                requestMapComiciones.put(KEY_CVE_CLIENTE, clienteNode.get(KEY_DATOS).get(KEY_NUMERO_CLIENTE).asText());
+                requestMapComiciones.put(KEY_CVE_CLIENTE, numeroClienteReal);
                 requestMapComiciones.put(KEY_USUARIO, usuarioComiciones);
                 requestMapComiciones.put(KEY_CVE_SUCURSAL, cveSucursal);
                 requestMapComiciones.put(KEY_CVE_CAJA, cveCaja);

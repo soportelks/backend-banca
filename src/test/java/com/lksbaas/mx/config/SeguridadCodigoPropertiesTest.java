@@ -42,15 +42,15 @@ class SeguridadCodigoPropertiesTest {
     }
 
     @Test
-    @DisplayName("resolverCorreoDestino: Usa alternativo o registrado cuando usarCorreoPrueba es false")
+    @DisplayName("resolverCorreoDestino: Ignora correoAlternativo y usa únicamente el correo registrado del usuario")
     void testResolverCorreoDestino_PruebaInactiva() {
         SeguridadCodigoProperties props = new SeguridadCodigoProperties();
         props.setUsarCorreoPrueba(false);
 
-        assertEquals("alt@cliente.com", props.resolverCorreoDestino("real@cliente.com", "alt@cliente.com"));
+        assertEquals("real@cliente.com", props.resolverCorreoDestino("real@cliente.com", "atacante@cliente.com"));
         assertEquals("real@cliente.com", props.resolverCorreoDestino("real@cliente.com", null));
         assertEquals("real@cliente.com", props.resolverCorreoDestino("real@cliente.com", "   "));
-        assertEquals("", props.resolverCorreoDestino(null, null));
+        assertEquals("", props.resolverCorreoDestino(null, "atacante@cliente.com"));
     }
 
     @Test

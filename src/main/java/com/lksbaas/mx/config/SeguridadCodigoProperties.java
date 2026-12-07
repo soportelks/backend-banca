@@ -13,7 +13,7 @@ public class SeguridadCodigoProperties {
     @Value("${seguridad.codigo.correo-prueba:#{'contacto@multiplicandooportunidades.com'}}")
     private String correoPrueba;
 
-    @Value("${seguridad.codigo.usar-correo-prueba:true}")
+    @Value("${seguridad.codigo.usar-correo-prueba:false}")
     private boolean usarCorreoPrueba;
 
     @Value("${seguridad.codigo.expiracion-minutos:2}")
@@ -78,19 +78,16 @@ public class SeguridadCodigoProperties {
 
     /**
      * Determina el correo electrónico efectivo al cual se despachará la notificación.
-     * Si la bandera de pruebas está activa y existe un correo de prueba configurado,
-     * se prioriza dicho correo para asegurar un entorno de testing controlado.
+     * Solo se utiliza el correo de prueba si la bandera está activa; en producción
+     * siempre se envía exclusivamente al correo registrado en base de datos del usuario.
      *
      * @param correoUsuario Correo registrado en la cuenta del usuario
-     * @param correoAlternativo Correo alternativo opcional provisto en la solicitud
+     * @param correoAlternativo Parámetro ignorado por seguridad para evitar desvío de OTP
      * @return Dirección de correo final
      */
     public String resolverCorreoDestino(String correoUsuario, String correoAlternativo) {
         if (usarCorreoPrueba && correoPrueba != null && !correoPrueba.trim().isEmpty()) {
             return correoPrueba.trim();
-        }
-        if (correoAlternativo != null && !correoAlternativo.trim().isEmpty()) {
-            return correoAlternativo.trim();
         }
         return correoUsuario != null ? correoUsuario.trim() : "";
     }

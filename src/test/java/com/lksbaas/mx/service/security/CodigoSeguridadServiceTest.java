@@ -10,6 +10,7 @@ import com.lksbaas.mx.model.security.SolicitudCodigoSeguridadDTO;
 import com.lksbaas.mx.model.security.SolicitudValidarCodigoDTO;
 import com.lksbaas.mx.model.security.TipoTransaccionSeguridad;
 import com.lksbaas.mx.service.ProspectoService;
+import com.lksbaas.mx.service.security.IBitacoraCorreoService;
 import com.lksbaas.mx.service.security.impl.ImplCodigoSeguridadService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -47,6 +48,9 @@ class CodigoSeguridadServiceTest {
 
     @Mock
     private ProspectoService prospectoService;
+
+    @Mock
+    private IBitacoraCorreoService bitacoraCorreoService;
 
     @InjectMocks
     private ImplCodigoSeguridadService service;
@@ -104,6 +108,18 @@ class CodigoSeguridadServiceTest {
         );
         assertEquals(6, codigoCaptor.getValue().length());
         assertTrue(codigoCaptor.getValue().matches("^\\d{6}$"));
+        verify(bitacoraCorreoService, times(1)).registrarResultado(
+                eq(usuario),
+                eq("cliente@banca.com"),
+                isNull(),
+                eq("TRANSFERENCIA_SPEI"),
+                eq("Código de Verificación"),
+                eq(true),
+                eq(1),
+                eq(respuesta.getTokenSolicitud()),
+                isNull(),
+                eq(false)
+        );
     }
 
     @Test

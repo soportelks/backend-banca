@@ -9,6 +9,7 @@ package com.lksbaas.mx.model.security;
  * otra operación (e.g. Cambio de contraseña o Dispersión).
  */
 public enum TipoTransaccionSeguridad {
+    INICIO_SESION("Inicio de sesión"),
     TRANSFERENCIA_SPEI("Transferencia SPEI"),
     TRASPASO("Traspaso entre cuentas"),
     PAGO_SERVICIO("Pago de servicios"),

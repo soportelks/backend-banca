@@ -1,9 +1,11 @@
 package com.lksbaas.mx.controller;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.lksbaas.mx.exception.CodigoSeguridadException;
 import com.lksbaas.mx.model.Request;
 import com.lksbaas.mx.service.IDinamicoService;
 import com.lksbaas.mx.service.impl.*;
+import com.lksbaas.mx.service.security.SeguridadTransaccionalHelper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -19,9 +21,11 @@ import java.util.Map;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.nullable;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @ExtendWith(MockitoExtension.class)
@@ -50,6 +54,9 @@ class TesoreriaControllerTest {
     @Mock
     private IDinamicoService service;
 
+    @Mock
+    private SeguridadTransaccionalHelper seguridadHelper;
+
     @InjectMocks
     private TesoreriaController tesoreriaController;
 
@@ -75,6 +82,22 @@ class TesoreriaControllerTest {
     }
 
     @Test
+    @DisplayName("spsMovHistoricoCliente bloquea IDOR cuando numero_cliente no pertenece al JWT")
+    void testSpsMovHistoricoCliente_IdorBloqueado() throws Exception {
+        doThrow(new CodigoSeguridadException("No tienes permiso para operar o consultar información de otro cliente."))
+                .when(seguridadHelper).validarPertenenciaCliente("99999");
+
+        Request req = new Request();
+        req.setDatos(Map.of("numero_cliente", "99999"));
+
+        mockMvc.perform(post("/tesoreria/get-mov-historico-cliente")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(req)))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.codigo").value(1));
+    }
+
+    @Test
     @DisplayName("obtenerComisionesPorNumeroCliente delega en comiciones service")
     void testObtenerComisionesPorNumeroCliente() throws Exception {
         Map<String, String> req = Map.of("numero_cliente", "12345");
@@ -85,5 +108,21 @@ class TesoreriaControllerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(mapper.writeValueAsString(req)))
                 .andExpect(status().isOk());
+    }
+
+    @Test
+    @DisplayName("endpoints transaccionales retornan 403 ante CodigoSeguridadException")
+    void testTransaccionalesRetornan403SinAutorizacion() throws Exception {
+        when(pagosServices.registrarSPEI(any())).thenThrow(new CodigoSeguridadException("Se requiere OTP"));
+        when(pagosServicesMasivos.registrarSPEI(any())).thenThrow(new CodigoSeguridadException("Se requiere OTP"));
+        when(traspasos.procesarMovimientoTraspaso(any())).thenThrow(new CodigoSeguridadException("Se requiere OTP"));
+
+        String body = "{}";
+        mockMvc.perform(post("/tesoreria/registrar-spei").contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post("/tesoreria/registrar-spei-masivos").contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post("/tesoreria/enviar-movimientos-traspaso").contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isForbidden());
     }
 }

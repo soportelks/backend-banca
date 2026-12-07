@@ -1,6 +1,12 @@
 package com.lksbaas.mx.service.impl;
 
+import com.lksbaas.mx.exception.CodigoSeguridadException;
 import com.lksbaas.mx.exception.ErrorOperacionException;
+import com.lksbaas.mx.model.Prospecto;
+import com.lksbaas.mx.model.RequestParam;
+import com.lksbaas.mx.model.security.TipoTransaccionSeguridad;
+import com.lksbaas.mx.service.IDinamicoService;
+import com.lksbaas.mx.service.security.SeguridadTransaccionalHelper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -15,8 +21,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.lksbaas.mx.model.RequestParam;
-import com.lksbaas.mx.service.IDinamicoService;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestTemplate;
@@ -40,7 +44,6 @@ public class ImplPagosMasivosServices {
     private static final String KEY_MONTO = "monto";
     private static final String KEY_CODIGO = "codigo";
     private static final String KEY_ESTADO = "estado";
-    private static final String KEY_CLIENTE = "cliente";
     private static final String KEY_CVE_CAJA = "cveCaja";
     private static final String KEY_ESTATUS = "estatus";
     private static final String KEY_MENSAJE = "mensaje";
@@ -52,7 +55,6 @@ public class ImplPagosMasivosServices {
     private static final String KEY_MOVIMIENTOS = "movimientos";
     private static final String KEY_FECHA_OPERACION = "fechaOperacion";
     private static final String KEY_IDEMPOTENCY_KEY = "idempotencyKey";
-    private static final String KEY_NUMERO_CLIENTE = "numero_cliente";
     private static final String KEY_CUENTA_ORDENANTE = "cuentaOrdenante";
     private static final String KEY_DESCRIPCION_ERROR = "descripcionError";
     private static final String KEY_MINUTOS_RESTANTES = "minutosRestantes";
@@ -74,13 +76,22 @@ public class ImplPagosMasivosServices {
 
     private final ImplComicionesServices comiciones;
 
-    public ImplPagosMasivosServices(IDinamicoService service, ImplUtilsServices utils, ImplSaldoServices saldos, ImplFirmaServices firma, JdbcTemplate jdbcTemplate, ImplComicionesServices comiciones) {
+    private final SeguridadTransaccionalHelper seguridadHelper;
+
+    public ImplPagosMasivosServices(IDinamicoService service,
+                                    ImplUtilsServices utils,
+                                    ImplSaldoServices saldos,
+                                    ImplFirmaServices firma,
+                                    JdbcTemplate jdbcTemplate,
+                                    ImplComicionesServices comiciones,
+                                    SeguridadTransaccionalHelper seguridadHelper) {
         this.service = service;
         this.utils = utils;
         this.saldos = saldos;
         this.firma = firma;
         this.jdbcTemplate = jdbcTemplate;
         this.comiciones = comiciones;
+        this.seguridadHelper = seguridadHelper;
     }
 
     @Value("${url-pagos}")
@@ -119,23 +130,33 @@ public class ImplPagosMasivosServices {
         String idempotencyKey = null;
 
         try {
+            Prospecto prospecto = seguridadHelper.obtenerProspectoAutenticado();
+            if (prospecto.getClabe() == null || prospecto.getClabe().isBlank()) {
+                ObjectNode respuesta = mapper.createObjectNode();
+                respuesta.put(KEY_CODIGO, "1");
+                respuesta.put(KEY_MENSAJE, "El cliente no cuenta con una CLABE ordenante asignada.");
+                return mapper.writeValueAsString(respuesta);
+            }
+
+            String tokenAutorizacion = json != null && json.hasNonNull("tokenAutorizacion")
+                    ? json.get("tokenAutorizacion").asText()
+                    : null;
+            seguridadHelper.exigirAutorizacionVigente(TipoTransaccionSeguridad.DISPERSION_MASIVA, tokenAutorizacion);
+
             String fechaOperacion = utils.obtenerFechaOperacion().get(KEY_FECHA_OPERACION);
+            String numeroCliente = prospecto.getNumeroCliente().trim();
+            String cuentaOrdenante = prospecto.getClabe().trim();
+            String tipoCuentaOrdenante = seguridadHelper.resolverTipoCuenta(cuentaOrdenante);
+            String nombreOrdenanteReal = seguridadHelper.resolverNombreOrdenante(prospecto);
 
-            ObjectNode clienteNode = (ObjectNode) json.get(KEY_CLIENTE);
-            String numeroCliente = clienteNode.get(KEY_DATOS).get(KEY_NUMERO_CLIENTE).asText();
-
-            ArrayNode pagosArray = (ArrayNode) json.get("pago");
+            ArrayNode pagosArray = json != null && json.hasNonNull("pago") && json.get("pago").isArray()
+                    ? (ArrayNode) json.get("pago")
+                    : null;
             if (pagosArray == null || pagosArray.isEmpty()) {
                 ObjectNode respuesta = mapper.createObjectNode();
                 respuesta.put(KEY_CODIGO, "1");
                 respuesta.put(KEY_MENSAJE, "La lista de pagos se encuentra vacía");
                 return mapper.writeValueAsString(respuesta);
-            }
-
-            // Obtener cuenta ordenante del primer pago si está disponible
-            String cuentaOrdenante = "";
-            if (pagosArray.get(0).hasNonNull(KEY_CUENTA_ORDENANTE)) {
-                cuentaOrdenante = pagosArray.get(0).get(KEY_CUENTA_ORDENANTE).asText().trim();
             }
 
             // 1. Obtener o calcular clave de idempotencia
@@ -146,12 +167,17 @@ public class ImplPagosMasivosServices {
                 idempotencyKey = "LOTE_" + numeroCliente + "_" + fechaOperacion + "_" + pagosArray.size() + "_" + Math.abs(hashVal);
             }
 
-            // 2. Calcular suma total exacta con BigDecimal
+            // 2. Calcular suma total exacta con BigDecimal y validar montos > 0
             BigDecimal sumaTotalMontos = BigDecimal.ZERO;
             for (JsonNode pago : pagosArray) {
-                if (pago.hasNonNull(KEY_MONTO)) {
-                    sumaTotalMontos = sumaTotalMontos.add(new BigDecimal(pago.get(KEY_MONTO).asText().trim()));
+                if (!pago.hasNonNull(KEY_MONTO)) {
+                    throw new ErrorOperacionException("Todos los pagos del lote deben incluir un monto válido.");
                 }
+                BigDecimal montoItem = new BigDecimal(ImplFirmaServices.formatearMonto(pago.get(KEY_MONTO).asText()));
+                if (montoItem.compareTo(BigDecimal.ZERO) <= 0) {
+                    throw new ErrorOperacionException("Todos los montos de la dispersión deben ser mayores a cero.");
+                }
+                sumaTotalMontos = sumaTotalMontos.add(montoItem);
             }
 
             // 3. VALIDACIÓN DE SEGURIDAD: COOLDOWN DE 10 MINUTOS
@@ -244,7 +270,9 @@ public class ImplPagosMasivosServices {
                         respuesta.put(KEY_MENSAJE, "Este lote de nómina ya fue registrado con estatus " + estatus + ".");
                     }
                     return mapper.writeValueAsString(respuesta);
-                } catch (JsonProcessingException e) {
+                } catch (CodigoSeguridadException e) {
+            throw e;
+        } catch (JsonProcessingException e) {
                     throw e;
                 } catch (Exception e) {
                     log.error("Error al consultar el control de idempotencia del lote {}: {}", idempotencyKey, e.getMessage());
@@ -255,24 +283,22 @@ public class ImplPagosMasivosServices {
                 }
             }
 
-            // 5. REGISTRAR DE INMEDIATO EN LA TABLA DE SEGURIDAD (AL VALIDAR EL OTP)
+            // 5. Consumir token de autorización de forma atómica al reclamar el lote
+            try {
+                seguridadHelper.exigirYConsumirAutorizacion(TipoTransaccionSeguridad.DISPERSION_MASIVA, tokenAutorizacion);
+            } catch (CodigoSeguridadException e) {
+                liberarLote(idempotencyKey);
+                throw e;
+            }
+
+            // 6. REGISTRAR DE INMEDIATO EN LA TABLA DE SEGURIDAD (AL VALIDAR EL OTP)
             // Se activa desde el momento en que se procesa el OTP (inicio de la dispersión)
             // y no hasta que concluyan todos los pagos.
             registrarInicioCooldown(numeroCliente, cuentaOrdenante, idempotencyKey, pagosArray.size(), sumaTotalMontos);
 
-            // 6. Validar saldo disponible del cliente
-            boolean montoValido = saldos.validarSaldo(clienteNode);
-            if (!montoValido) {
-                liberarLote(idempotencyKey);
-                liberarCooldownPorSaldo(idempotencyKey);
-                ObjectNode respuesta = mapper.createObjectNode();
-                respuesta.put(KEY_CODIGO, "1");
-                respuesta.put(KEY_MENSAJE, "Saldo insuficiente para esta operacion");
-                return mapper.writeValueAsString(respuesta);
-            }
-
-            // 6. Consultar comisiones del cliente UNA sola vez antes del ciclo
+            // 7. Consultar comisiones y saldo mínimo del cliente UNA sola vez antes de validar saldo
             BigDecimal comisionSpei = BigDecimal.ZERO;
+            BigDecimal saldoMinimo = BigDecimal.ZERO;
             boolean aplicaComision = false;
             try {
                 Map<String, Object> comisionResponse = comiciones.obtenerComisionesPorNumeroCliente(numeroCliente);
@@ -281,18 +307,39 @@ public class ImplPagosMasivosServices {
                     if (comisionesListBD != null && !comisionesListBD.isEmpty()) {
                         Map<String, Object> primeraComision = comisionesListBD.get(0);
                         Object comisionValue = primeraComision.get("comision_spei");
-                        boolean comisionStatus = primeraComision.get(KEY_ESTATUS) != null && Boolean.parseBoolean(primeraComision.get(KEY_ESTATUS).toString());
+                        Object saldoMinimoValue = primeraComision.get("saldo_minimo");
+                        boolean comisionStatus = primeraComision.get(KEY_ESTATUS) != null
+                                && Boolean.parseBoolean(primeraComision.get(KEY_ESTATUS).toString());
 
-                        if (comisionValue != null && comisionStatus) {
-                            comisionSpei = new BigDecimal(comisionValue.toString());
-                            comisionSpei = comisionSpei.add(comisionSpei.multiply(new BigDecimal("0.16")))
-                                    .setScale(2, RoundingMode.HALF_UP);
-                            aplicaComision = comisionSpei.compareTo(BigDecimal.ZERO) > 0;
+                        if (comisionStatus) {
+                            if (comisionValue != null) {
+                                comisionSpei = new BigDecimal(comisionValue.toString());
+                                comisionSpei = comisionSpei.add(comisionSpei.multiply(new BigDecimal("0.16")))
+                                        .setScale(2, RoundingMode.HALF_UP);
+                                aplicaComision = comisionSpei.compareTo(BigDecimal.ZERO) > 0;
+                            }
+                            if (saldoMinimoValue != null) {
+                                saldoMinimo = new BigDecimal(saldoMinimoValue.toString());
+                            }
                         }
                     }
                 }
             } catch (Exception e) {
                 log.warn("Cliente {} sin comisiones activas o error al consultar comisiones: {}", numeroCliente, e.getMessage());
+            }
+
+            // 8. Validar saldo disponible real del cliente en servidor (suma real + comisiones + saldo mínimo)
+            BigDecimal totalRequerido = sumaTotalMontos
+                    .add(comisionSpei.multiply(BigDecimal.valueOf(pagosArray.size())))
+                    .add(saldoMinimo);
+            boolean montoValido = saldos.validarSaldoCliente(numeroCliente, totalRequerido, 1);
+            if (!montoValido) {
+                liberarLote(idempotencyKey);
+                liberarCooldownPorSaldo(idempotencyKey);
+                ObjectNode respuesta = mapper.createObjectNode();
+                respuesta.put(KEY_CODIGO, "1");
+                respuesta.put(KEY_MENSAJE, "Saldo insuficiente para esta operacion");
+                return mapper.writeValueAsString(respuesta);
             }
 
             int exitosos = 0;
@@ -303,9 +350,17 @@ public class ImplPagosMasivosServices {
             List<Map<String, Object>> comisionesList = new ArrayList<>();
             List<Map<String, Object>> depocitosList = new ArrayList<>();
 
-            // 7. Ciclo de pagos hacia STP
+            // 9. Ciclo de pagos hacia STP
             for (JsonNode pago : pagosArray) {
                 ObjectNode pagoNode = (ObjectNode) pago;
+
+                // Sobrescribir ordenante desde el cliente autenticado en JWT
+                pagoNode.put(KEY_CUENTA_ORDENANTE, cuentaOrdenante);
+                pagoNode.put("tipoCuentaOrdenante", tipoCuentaOrdenante);
+                pagoNode.put("nombreOrdenante", nombreOrdenanteReal);
+                if (cuentaOrdenante.startsWith("646")) {
+                    pagoNode.put("institucionOperante", "90646");
+                }
 
                 String claveRastreoPago = (String) utils.generarUltimaClaveRastreo().get("nuevaClave");
                 pagoNode.put("claveRastreo", claveRastreoPago);
@@ -486,6 +541,8 @@ public class ImplPagosMasivosServices {
 
             return respuestaStr;
 
+        } catch (CodigoSeguridadException e) {
+            throw e;
         } catch (JsonProcessingException e) {
             marcarLoteFallido(idempotencyKey);
             marcarCooldownFallido(idempotencyKey);
@@ -696,18 +753,9 @@ public class ImplPagosMasivosServices {
         ObjectMapper mapper = new ObjectMapper();
         ObjectNode respuesta = mapper.createObjectNode();
 
-        String numeroCliente = "";
-        String cuentaOrdenante = "";
-
-        if (json.hasNonNull("numeroCliente")) {
-            numeroCliente = json.get("numeroCliente").asText().trim();
-        } else if (json.hasNonNull(KEY_CLIENTE) && json.get(KEY_CLIENTE).hasNonNull(KEY_DATOS) && json.get(KEY_CLIENTE).get(KEY_DATOS).hasNonNull(KEY_NUMERO_CLIENTE)) {
-            numeroCliente = json.get(KEY_CLIENTE).get(KEY_DATOS).get(KEY_NUMERO_CLIENTE).asText().trim();
-        }
-
-        if (json.hasNonNull(KEY_CUENTA_ORDENANTE)) {
-            cuentaOrdenante = json.get(KEY_CUENTA_ORDENANTE).asText().trim();
-        }
+        Prospecto prospecto = seguridadHelper.obtenerProspectoAutenticado();
+        String numeroCliente = prospecto.getNumeroCliente().trim();
+        String cuentaOrdenante = prospecto.getClabe() != null ? prospecto.getClabe().trim() : "";
 
         Map<String, Object> check = verificarCooldownDispersion(numeroCliente, cuentaOrdenante, null);
         boolean bloqueado = (boolean) check.getOrDefault(KEY_BLOQUEADO, false);

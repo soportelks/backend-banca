@@ -1,8 +1,13 @@
 package com.lksbaas.mx.service.impl;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.lksbaas.mx.exception.CodigoSeguridadException;
+import com.lksbaas.mx.model.Prospecto;
+import com.lksbaas.mx.model.security.TipoTransaccionSeguridad;
 import com.lksbaas.mx.service.IDinamicoService;
+import com.lksbaas.mx.service.security.SeguridadTransaccionalHelper;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -12,7 +17,13 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.util.Map;
+
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class ImplPagosMasivosServicesTest {
@@ -24,10 +35,19 @@ class ImplPagosMasivosServicesTest {
     private ImplUtilsServices utils;
 
     @Mock
+    private ImplSaldoServices saldos;
+
+    @Mock
     private ImplFirmaServices firma;
 
     @Mock
     private JdbcTemplate jdbcTemplate;
+
+    @Mock
+    private ImplComicionesServices comiciones;
+
+    @Mock
+    private SeguridadTransaccionalHelper seguridadHelper;
 
     @InjectMocks
     private ImplPagosMasivosServices pagosMasivosServices;
@@ -60,5 +80,36 @@ class ImplPagosMasivosServicesTest {
         String resp = pagosMasivosServices.enviarPagos(json);
         assertNotNull(resp);
         assertTrue(resp.contains("MOCK"));
+    }
+
+    @Test
+    @DisplayName("registrarSPEI masivo exige tokenAutorizacion DISPERSION_MASIVA")
+    void testRegistrarSpeiMasivo_ExigeToken() {
+        Prospecto p = new Prospecto();
+        p.setNumeroCliente("1001");
+        p.setClabe("646180606500000424");
+
+        when(seguridadHelper.obtenerProspectoAutenticado()).thenReturn(p);
+        doThrow(new CodigoSeguridadException("Se requiere autorización"))
+                .when(seguridadHelper).exigirAutorizacionVigente(eq(TipoTransaccionSeguridad.DISPERSION_MASIVA), any());
+
+        ObjectNode root = mapper.createObjectNode();
+        ArrayNode pagos = root.putArray("pago");
+        pagos.addObject().put("monto", "50.00");
+
+        assertThrows(CodigoSeguridadException.class, () -> pagosMasivosServices.registrarSPEI(root));
+    }
+
+    @Test
+    @DisplayName("consultarCooldown utiliza cliente y cuenta del JWT autenticado")
+    void testConsultarCooldown_UsaClienteJwt() throws Exception {
+        Prospecto p = new Prospecto();
+        p.setNumeroCliente("1001");
+        p.setClabe("646180606500000424");
+        when(seguridadHelper.obtenerProspectoAutenticado()).thenReturn(p);
+
+        String resp = pagosMasivosServices.consultarCooldown(mapper.createObjectNode());
+        assertNotNull(resp);
+        assertTrue(mapper.readTree(resp).has("bloqueado"));
     }
 }

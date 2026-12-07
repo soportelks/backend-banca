@@ -28,10 +28,7 @@ public class SecurityConfig extends WebSecurityConfigurerAdapter {
                         .maximumSessions(1)
                         .expiredUrl("/login"))
                 .authorizeRequests()
-                .antMatchers(
-                        "/auth/**",
-                        "/onboarding/**",
-                        "/otp/**")
+                .antMatchers("/auth/**")
                 .permitAll()
                 .anyRequest().authenticated();
 

@@ -80,6 +80,25 @@ public class DatabaseInitializer implements CommandLineRunner {
                 CREATE INDEX IF NOT EXISTS idx_codigo_usr_tipo_est ON seguridad.codigo_transaccion(identificador_usuario, tipo_transaccion, estado);
                 CREATE INDEX IF NOT EXISTS idx_codigo_token_sol ON seguridad.codigo_transaccion(token_solicitud);
                 CREATE INDEX IF NOT EXISTS idx_codigo_token_aut ON seguridad.codigo_transaccion(token_autorizacion);
+
+                CREATE TABLE IF NOT EXISTS seguridad.bitacora_correos (
+                    id BIGSERIAL PRIMARY KEY,
+                    identificador_usuario VARCHAR(100),
+                    correo_destino VARCHAR(150) NOT NULL,
+                    remitente VARCHAR(150),
+                    tipo_correo VARCHAR(50) NOT NULL,
+                    asunto VARCHAR(200),
+                    estado VARCHAR(30) NOT NULL,
+                    intentos INT NOT NULL DEFAULT 1,
+                    token_solicitud VARCHAR(120),
+                    detalle_error TEXT,
+                    es_entorno_prueba BOOLEAN NOT NULL DEFAULT FALSE,
+                    fecha_envio TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_bitacora_correos_usuario_fecha ON seguridad.bitacora_correos(identificador_usuario, fecha_envio DESC);
+                CREATE INDEX IF NOT EXISTS idx_bitacora_correos_tipo_fecha ON seguridad.bitacora_correos(tipo_correo, fecha_envio DESC);
+                CREATE INDEX IF NOT EXISTS idx_bitacora_correos_destino_fecha ON seguridad.bitacora_correos(correo_destino, fecha_envio DESC);
             """);
 
             log.info("Tablas y secuencias de control SPEI inicializadas exitosamente.");

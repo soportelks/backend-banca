@@ -11,6 +11,7 @@ import com.lksbaas.mx.model.security.SolicitudCodigoSeguridadDTO;
 import com.lksbaas.mx.model.security.SolicitudValidarCodigoDTO;
 import com.lksbaas.mx.model.security.TipoTransaccionSeguridad;
 import com.lksbaas.mx.service.ProspectoService;
+import com.lksbaas.mx.service.security.IBitacoraCorreoService;
 import com.lksbaas.mx.service.security.ICodigoSeguridadService;
 import com.lksbaas.mx.service.security.INotificadorCodigoSeguridad;
 import org.slf4j.Logger;
@@ -52,11 +53,18 @@ public class ImplCodigoSeguridadService implements ICodigoSeguridadService {
 
     private final ProspectoService prospectoService;
 
-    public ImplCodigoSeguridadService(ICodigoTransaccionDAO dao, INotificadorCodigoSeguridad notificador, SeguridadCodigoProperties properties, ProspectoService prospectoService) {
+    private final IBitacoraCorreoService bitacoraCorreoService;
+
+    public ImplCodigoSeguridadService(ICodigoTransaccionDAO dao,
+                                      INotificadorCodigoSeguridad notificador,
+                                      SeguridadCodigoProperties properties,
+                                      ProspectoService prospectoService,
+                                      IBitacoraCorreoService bitacoraCorreoService) {
         this.dao = dao;
         this.notificador = notificador;
         this.properties = properties;
         this.prospectoService = prospectoService;
+        this.bitacoraCorreoService = bitacoraCorreoService;
     }
 
     @Override
@@ -130,9 +138,41 @@ public class ImplCodigoSeguridadService implements ICodigoSeguridadService {
         );
         dao.guardar(nuevoCodigo);
 
-        // 7. Despachar notificación
+        // 7. Despachar notificación y registrar en bitácora de correos
         boolean esPrueba = properties.isUsarCorreoPrueba();
-        notificador.enviarCodigo(correoDestino, codigoPlano, tipo, minutosExpiracion, esPrueba);
+        try {
+            notificador.enviarCodigo(correoDestino, codigoPlano, tipo, minutosExpiracion, esPrueba);
+            if (bitacoraCorreoService != null) {
+                bitacoraCorreoService.registrarResultado(
+                        identificadorUsuario,
+                        correoDestino,
+                        null,
+                        tipo.name(),
+                        "Código de Verificación",
+                        true,
+                        1,
+                        tokenSolicitud,
+                        null,
+                        esPrueba
+                );
+            }
+        } catch (RuntimeException e) {
+            if (bitacoraCorreoService != null) {
+                bitacoraCorreoService.registrarResultado(
+                        identificadorUsuario,
+                        correoDestino,
+                        null,
+                        tipo.name(),
+                        "Código de Verificación",
+                        false,
+                        3,
+                        tokenSolicitud,
+                        e.getMessage(),
+                        esPrueba
+                );
+            }
+            throw e;
+        }
 
         long expiracionSegundos = Duration.between(ahora, fechaExpiracion).getSeconds();
         String correoEnmascarado = SeguridadCodigoProperties.enmascararCorreo(correoDestino);

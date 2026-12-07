@@ -6,7 +6,10 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.lksbaas.mx.exception.CodigoSeguridadException;
 import com.lksbaas.mx.model.Request;
 import com.lksbaas.mx.model.RequestParam;
 import com.lksbaas.mx.service.IDinamicoService;
@@ -16,12 +19,14 @@ import com.lksbaas.mx.service.impl.ImplPagosServices;
 import com.lksbaas.mx.service.impl.ImplSaldoServices;
 import com.lksbaas.mx.service.impl.ImplTraspasosServices;
 import com.lksbaas.mx.service.impl.ImplComicionesServices;
+import com.lksbaas.mx.service.security.SeguridadTransaccionalHelper;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 
 import java.util.Map;
 
@@ -94,7 +99,18 @@ public class TesoreriaController {
 
 	private final IDinamicoService service;
 
-	public TesoreriaController(ImplPagosServices pagosServices, ImplPagosMasivosServices pagosServicesMasivos, ComprobantesService comprobantesService, ImplTraspasosServices traspasos, ImplSaldoServices saldo, ImplComicionesServices comiciones, IDinamicoService service) {
+	private final SeguridadTransaccionalHelper seguridadHelper;
+
+	private final ObjectMapper objectMapper = new ObjectMapper();
+
+	public TesoreriaController(ImplPagosServices pagosServices,
+	                           ImplPagosMasivosServices pagosServicesMasivos,
+	                           ComprobantesService comprobantesService,
+	                           ImplTraspasosServices traspasos,
+	                           ImplSaldoServices saldo,
+	                           ImplComicionesServices comiciones,
+	                           IDinamicoService service,
+	                           SeguridadTransaccionalHelper seguridadHelper) {
 	    this.pagosServices = pagosServices;
 	    this.pagosServicesMasivos = pagosServicesMasivos;
 	    this.comprobantesService = comprobantesService;
@@ -102,20 +118,24 @@ public class TesoreriaController {
 	    this.saldo = saldo;
 	    this.comiciones = comiciones;
 	    this.service = service;
+	    this.seguridadHelper = seguridadHelper;
 	}
 
 	@PostMapping(path = "/get-mov-historico-cliente", consumes = JSON_PROD_CONS, produces = JSON_PROD_CONS)
 	public String spsMovHistoricoCliente(@RequestBody Request request) {
+		validarAccesoCliente(request);
 		return service.execQueryDinamico(request, queryMovHistoricoCliente);
 	}
 
 	@PostMapping(path = "/get-saldo-ahorro", consumes = JSON_PROD_CONS, produces = JSON_PROD_CONS)
 	public String spsSaldoAhorroCliente(@RequestBody Request request) {
+		validarAccesoCliente(request);
 		return service.execQueryDinamico(request, querySaldoAhorroCliente);
 	}
 
 	@PostMapping(path = "/get-inversiones-cliente", consumes = JSON_PROD_CONS, produces = JSON_PROD_CONS)
 	public String spsInversionesCliente(@RequestBody Request request) {
+		validarAccesoCliente(request);
 		return service.execQueryDinamico(request, queryInversionesCliente);
 	}
 
@@ -131,11 +151,13 @@ public class TesoreriaController {
 
 	@PostMapping(path = "/get-creditos-clientes", consumes = JSON_PROD_CONS, produces = JSON_PROD_CONS)
 	public String spsCredCliente(@RequestBody Request request) {
+		validarAccesoCliente(request);
 		return service.execQueryDinamico(request, querySPSCreditosClientes);
 	}
 
 	@PostMapping(path = "/get-pagos", consumes = JSON_PROD_CONS, produces = JSON_PROD_CONS)
 	public String spsPagosCliente(@RequestBody Request request) {
+		validarAccesoCliente(request);
 		return service.execQueryDinamico(request, querySPSCalculaPago);
 	}
 
@@ -146,6 +168,9 @@ public class TesoreriaController {
 
 	@PostMapping(path = "/get-info-movimiento", consumes = JSON_PROD_CONS, produces = JSON_PROD_CONS)
 	public String spsMovimientoComprobante(@RequestBody RequestParam request) {
+		if (request != null && request.getDatos() != null) {
+			validarAccesoDatos(request.getDatos());
+		}
 		return service.execQueryDinamico1Param(request, querySPSMovivientoComprobante);
 	}
 
@@ -156,6 +181,7 @@ public class TesoreriaController {
 
 	@PostMapping(path = "/genera-estado-cuenta", consumes = JSON_PROD_CONS, produces = JSON_PROD_CONS)
 	public String generarEstadoCuenta(@RequestBody Request request) {
+		validarAccesoCliente(request);
 		return service.execQueryDinamico(request, queryEstadoCuenta);
 	}
 
@@ -164,9 +190,13 @@ public class TesoreriaController {
 		try {
 			String responseJson = pagosServices.registrarSPEI(json);
 			return ResponseEntity.ok(responseJson);
+		} catch (CodigoSeguridadException e) {
+			return ResponseEntity.status(HttpStatus.FORBIDDEN)
+					.contentType(MediaType.APPLICATION_JSON)
+					.body("{\"codigo\": \"1\", \"mensaje\": \"" + escaparJson(e.getMessage()) + "\"}");
 		} catch (Exception e) {
 			return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-					.body("{\"mensaje\": \"Error al validar la orden: " + e.getMessage() + TXT_STATUS_500);
+					.body("{\"mensaje\": \"Error al validar la orden: " + escaparJson(e.getMessage()) + TXT_STATUS_500);
 		}
 	}
 
@@ -177,11 +207,15 @@ public class TesoreriaController {
 			return ResponseEntity.ok()
 					.contentType(MediaType.APPLICATION_JSON)
 					.body(responseJson);
+		} catch (CodigoSeguridadException e) {
+			return ResponseEntity.status(HttpStatus.FORBIDDEN)
+					.contentType(MediaType.APPLICATION_JSON)
+					.body("{\"codigo\": \"1\", \"mensaje\": \"" + escaparJson(e.getMessage()) + "\"}");
 		} catch (Exception e) {
 			org.slf4j.LoggerFactory.getLogger(TesoreriaController.class).error("Error en registrar-spei-masivos: {}", e.getMessage(), e);
 			return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
 					.contentType(MediaType.APPLICATION_JSON)
-					.body("{\"codigo\": \"1\", \"mensaje\": \"Error al validar la orden: " + e.getMessage() + TXT_STATUS_500);
+					.body("{\"codigo\": \"1\", \"mensaje\": \"Error al validar la orden: " + escaparJson(e.getMessage()) + TXT_STATUS_500);
 		}
 	}
 
@@ -192,11 +226,15 @@ public class TesoreriaController {
 			return ResponseEntity.ok()
 					.contentType(MediaType.APPLICATION_JSON)
 					.body(responseJson);
+		} catch (CodigoSeguridadException e) {
+			return ResponseEntity.status(HttpStatus.FORBIDDEN)
+					.contentType(MediaType.APPLICATION_JSON)
+					.body("{\"bloqueado\": false, \"mensaje\": \"" + escaparJson(e.getMessage()) + "\"}");
 		} catch (Exception e) {
 			org.slf4j.LoggerFactory.getLogger(TesoreriaController.class).error("Error en consultar-cooldown-dispersion: {}", e.getMessage(), e);
 			return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
 					.contentType(MediaType.APPLICATION_JSON)
-					.body("{\"bloqueado\": false, \"mensaje\": \"Error al consultar cooldown: " + e.getMessage() + "\"}");
+					.body("{\"bloqueado\": false, \"mensaje\": \"Error al consultar cooldown: " + escaparJson(e.getMessage()) + "\"}");
 		}
 	}
 
@@ -233,14 +271,18 @@ public class TesoreriaController {
 				return ResponseEntity.badRequest().body(resultado);
 			}
 			return ResponseEntity.ok(resultado);
+		} catch (CodigoSeguridadException e) {
+			return ResponseEntity.status(HttpStatus.FORBIDDEN).body(
+					Map.of("codigo", 1, "error", e.getMessage(), "mensaje", e.getMessage()));
 		} catch (Exception e) {
 			return ResponseEntity.internalServerError().body(
-					Map.of("error", "Error interno: " + e.getMessage()));
+					Map.of("codigo", 1, "error", "Error interno: " + e.getMessage()));
 		}
 	}
 
 	@PostMapping(path = "/validar-saldo-ahorro", consumes = JSON_PROD_CONS, produces = JSON_PROD_CONS)
 	public Boolean validarSaldoAhorro(@RequestBody Request request) {
+		validarAccesoCliente(request);
 		return saldo.validarSaldoAhorro(request);
 	}
 
@@ -253,6 +295,13 @@ public class TesoreriaController {
 					Map.of("codigo", 1, "mensaje", "El campo 'numero_cliente' es obligatorio"));
 		}
 
+		try {
+			seguridadHelper.validarPertenenciaCliente(numeroCliente);
+		} catch (CodigoSeguridadException e) {
+			return ResponseEntity.status(HttpStatus.FORBIDDEN).body(
+					Map.of("codigo", 1, "mensaje", e.getMessage()));
+		}
+
 		Map<String, Object> resultado = comiciones.obtenerComisionesPorNumeroCliente(numeroCliente);
 
 		int codigo = (int) resultado.get("codigo");
@@ -261,6 +310,55 @@ public class TesoreriaController {
 		}
 
 		return ResponseEntity.ok(resultado);
+	}
+
+	private void validarAccesoCliente(Request request) {
+		if (request != null && request.getDatos() != null) {
+			validarAccesoDatos(request.getDatos());
+		}
+	}
+
+	private void validarAccesoDatos(Object datos) {
+		String clienteSolicitado = null;
+		if (datos instanceof Map<?, ?> map) {
+			Object val = map.get("numero_cliente");
+			if (val == null) {
+				val = map.get("cve_cliente");
+			}
+			if (val != null) {
+				clienteSolicitado = val.toString();
+			}
+		} else if (datos instanceof JsonNode node) {
+			if (node.hasNonNull("numero_cliente")) {
+				clienteSolicitado = node.get("numero_cliente").asText();
+			} else if (node.hasNonNull("cve_cliente")) {
+				clienteSolicitado = node.get("cve_cliente").asText();
+			}
+		} else if (datos instanceof String str && str.trim().startsWith("{")) {
+			try {
+				JsonNode node = objectMapper.readTree(str);
+				if (node.hasNonNull("numero_cliente")) {
+					clienteSolicitado = node.get("numero_cliente").asText();
+				} else if (node.hasNonNull("cve_cliente")) {
+					clienteSolicitado = node.get("cve_cliente").asText();
+				}
+			} catch (Exception ignored) {
+				// No es JSON estructurado; se delega sin ID de cliente
+			}
+		}
+		if (clienteSolicitado != null && !clienteSolicitado.isBlank()) {
+			seguridadHelper.validarPertenenciaCliente(clienteSolicitado);
+		}
+	}
+
+	@ExceptionHandler(CodigoSeguridadException.class)
+	public ResponseEntity<Map<String, Object>> manejarErrorSeguridad(CodigoSeguridadException e) {
+		return ResponseEntity.status(HttpStatus.FORBIDDEN).body(
+				Map.of("codigo", 1, "mensaje", e.getMessage()));
+	}
+
+	private String escaparJson(String texto) {
+		return texto == null ? "" : texto.replace("\\", "\\\\").replace("\"", "\\\"");
 	}
 
 }

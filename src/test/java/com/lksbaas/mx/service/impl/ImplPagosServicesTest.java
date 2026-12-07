@@ -3,7 +3,11 @@ package com.lksbaas.mx.service.impl;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.lksbaas.mx.exception.CodigoSeguridadException;
+import com.lksbaas.mx.model.Prospecto;
+import com.lksbaas.mx.model.security.TipoTransaccionSeguridad;
 import com.lksbaas.mx.service.IDinamicoService;
+import com.lksbaas.mx.service.security.SeguridadTransaccionalHelper;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -14,15 +18,21 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.math.BigDecimal;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -48,6 +58,9 @@ class ImplPagosServicesTest {
     @Mock
     private ImplComicionesServices comiciones;
 
+    @Mock
+    private SeguridadTransaccionalHelper seguridadHelper;
+
     @InjectMocks
     private ImplPagosServices pagosServices;
 
@@ -67,13 +80,25 @@ class ImplPagosServicesTest {
     }
 
     @Test
-    @DisplayName("registrarSPEI normaliza monto a 2 decimales y espacios antes de firmar y enviar a STP")
-    void testRegistrarSPEI_NormalizaAntesDeFirmar() throws Exception {
+    @DisplayName("registrarSPEI sobrescribe ordenante con JWT, calcula saldo en servidor y normaliza antes de firmar")
+    void testRegistrarSPEI_NormalizaYSobrescribeOrdenante() throws Exception {
         ImplPagosServices spyPagos = Mockito.spy(pagosServices);
 
+        Prospecto autenticado = new Prospecto();
+        autenticado.setNumeroCliente("1001");
+        autenticado.setClabe("646180606500000424");
+        autenticado.setNombreProspecto("APC ASESORIA INTEGRAL CONTABLE  - FISCAL");
+
+        when(seguridadHelper.obtenerProspectoAutenticado()).thenReturn(autenticado);
+        when(seguridadHelper.resolverTipoCuenta("646180606500000424")).thenReturn("40");
+        when(seguridadHelper.resolverNombreOrdenante(autenticado)).thenReturn("APC ASESORIA INTEGRAL CONTABLE - FISCAL");
+        when(comiciones.obtenerComisionesPorNumeroCliente("1001")).thenReturn(Map.of(
+                "codigo", 0,
+                "info", List.of(Map.of("estatus", true, "comision_spei", "10.00", "saldo_minimo", "100.00"))
+        ));
         when(utils.obtenerFechaOperacion()).thenReturn(Map.of("fechaOperacion", "20261113"));
         when(utils.generarUltimaClaveRastreo()).thenReturn(Map.of("nuevaClave", "646RDAMB2026111300000127"));
-        when(saldos.validarSaldo(any())).thenReturn(true);
+        when(saldos.validarSaldoCliente("1001", new BigDecimal("6248.40"), 1)).thenReturn(true);
         doCallRealMethod().when(firma).normalizarPagoStp(any());
         doCallRealMethod().when(firma).generarCadenaFirma(any());
         when(firma.firmarDatos(any())).thenReturn("FIRMA_TEST");
@@ -82,14 +107,14 @@ class ImplPagosServicesTest {
 
         ObjectNode pago = mapper.createObjectNode();
         pago.put("conceptoPago", "pago");
-        pago.put("cuentaOrdenante", "646180606500000424");
+        pago.put("cuentaOrdenante", "646180606500000000"); // intento de suplantar concentradora
         pago.put("cuentaBeneficiario", "012028015499143465");
         pago.put("empresa", "CAJA_RDAM");
         pago.put("institucionContraparte", "40012");
         pago.put("institucionOperante", "90646");
         pago.put("monto", "6136.8");
         pago.put("nombreBeneficiario", "Edgar Falcon");
-        pago.put("nombreOrdenante", "APC ASESORIA INTEGRAL CONTABLE  - FISCAL");
+        pago.put("nombreOrdenante", "CAJA POPULAR RDAM");
         pago.put("referenciaNumerica", "1451166");
         pago.put("rfcCurpBeneficiario", "ND");
         pago.put("rfcCurpOrdenante", "ND");
@@ -97,20 +122,43 @@ class ImplPagosServicesTest {
         pago.put("tipoCuentaOrdenante", "40");
         pago.put("tipoPago", "1");
 
+        ObjectNode clienteFalso = mapper.createObjectNode();
+        clienteFalso.putObject("datos").put("numero_cliente", "9999").put("montoConComicion", 1);
+
         ObjectNode root = mapper.createObjectNode();
+        root.put("tokenAutorizacion", "tok-valido-1");
         root.set("pago", pago);
-        root.set("cliente", mapper.createObjectNode());
+        root.set("cliente", clienteFalso);
 
         String respJson = spyPagos.registrarSPEI(root);
         JsonNode resp = mapper.readTree(respJson);
 
+        verify(seguridadHelper).exigirYConsumirAutorizacion(TipoTransaccionSeguridad.TRANSFERENCIA_SPEI, "tok-valido-1");
+        assertEquals("646180606500000424", pago.get("cuentaOrdenante").asText());
         assertEquals("6136.80", pago.get("monto").asText());
         assertEquals("APC ASESORIA INTEGRAL CONTABLE - FISCAL", pago.get("nombreOrdenante").asText());
         verify(firma).firmarDatos(argThat(cadena ->
-                cadena.contains("|6136.80|1|") && cadena.contains("|APC ASESORIA INTEGRAL CONTABLE - FISCAL|")));
+                cadena.contains("|6136.80|1|") && cadena.contains("|APC ASESORIA INTEGRAL CONTABLE - FISCAL|646180606500000424|")));
         assertEquals("1", resp.get("codigo").asText());
         assertEquals("Error validando la firma", resp.get("mensaje").asText());
         verifyNoInteractions(service);
+    }
+
+    @Test
+    @DisplayName("registrarSPEI rechaza operacion sin tokenAutorizacion valido antes de consultar saldo o enviar a STP")
+    void testRegistrarSPEI_SinTokenAutorizacion() {
+        Prospecto autenticado = new Prospecto();
+        autenticado.setNumeroCliente("1001");
+        autenticado.setClabe("646180606500000424");
+        when(seguridadHelper.obtenerProspectoAutenticado()).thenReturn(autenticado);
+        doThrow(new CodigoSeguridadException("Se requiere autorización por código de seguridad"))
+                .when(seguridadHelper).exigirYConsumirAutorizacion(eq(TipoTransaccionSeguridad.TRANSFERENCIA_SPEI), any());
+
+        ObjectNode root = mapper.createObjectNode();
+        root.putObject("pago").put("monto", "10.00");
+
+        assertThrows(CodigoSeguridadException.class, () -> pagosServices.registrarSPEI(root));
+        verify(saldos, Mockito.never()).validarSaldoCliente(any(), any(), anyInt());
     }
 }
 
