@@ -158,7 +158,8 @@ public class ImplCodigoTransaccionDAO implements ICodigoTransaccionDAO {
         }
         String sql = TXT_UPDATE_SEGURIDAD_CODIGO_TRAN +
                 "SET estado = 'CONSUMIDO_FINAL' " +
-                "WHERE identificador_usuario = ? AND tipo_transaccion = ? AND token_autorizacion = ? AND estado = 'USADO'";
+                "WHERE identificador_usuario = ? AND tipo_transaccion = ? AND token_autorizacion = ? " +
+                "AND estado = 'USADO' AND fecha_consumo >= (NOW() - INTERVAL '10 minutes')";
         int actualizados = jdbcTemplate.update(sql, identificadorUsuario, tipoTransaccion.name(), tokenAutorizacion.trim());
         return actualizados > 0;
     }

@@ -12,6 +12,7 @@ class TipoTransaccionSeguridadTest {
     void testDesdeCadena() {
         assertEquals(TipoTransaccionSeguridad.TRANSFERENCIA_SPEI, TipoTransaccionSeguridad.desdeCadena(null));
         assertEquals(TipoTransaccionSeguridad.TRANSFERENCIA_SPEI, TipoTransaccionSeguridad.desdeCadena("   "));
+        assertEquals(TipoTransaccionSeguridad.INICIO_SESION, TipoTransaccionSeguridad.desdeCadena("inicio-sesion"));
         assertEquals(TipoTransaccionSeguridad.TRANSFERENCIA_SPEI, TipoTransaccionSeguridad.desdeCadena("transferencia-spei"));
         assertEquals(TipoTransaccionSeguridad.TRASPASO, TipoTransaccionSeguridad.desdeCadena("traspaso"));
         assertEquals(TipoTransaccionSeguridad.CAMBIO_CONTRASENA, TipoTransaccionSeguridad.desdeCadena("CAMBIO_CONTRASENA"));

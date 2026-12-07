@@ -10,6 +10,9 @@ import org.springframework.web.client.RestTemplate;
 
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.lksbaas.mx.service.security.IBitacoraCorreoService;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -30,8 +33,11 @@ public class ComprobantesService {
 
     private final ImplFirmaServices firma;
 
-    public ComprobantesService(ImplFirmaServices firma) {
+    private final IBitacoraCorreoService bitacoraCorreoService;
+
+    public ComprobantesService(ImplFirmaServices firma, IBitacoraCorreoService bitacoraCorreoService) {
         this.firma = firma;
+        this.bitacoraCorreoService = bitacoraCorreoService;
     }
 
     @Value("${stp.emulacion.enabled:false}")
@@ -124,6 +130,10 @@ public class ComprobantesService {
 
     // Método para enviar el comprobante por correo electrónico
     public Map<String, String> enviarComprobantePorEmail(ObjectNode json) {
+        String emailDestino = json != null && json.hasNonNull("emailUser")
+                ? json.get("emailUser").asText().trim()
+                : "";
+        String usuario = resolverUsuarioContexto();
         try {
             RestTemplate restTemplate = new RestTemplate();
             String endpointUrl = urlBanca + "/api/auth/retiro";
@@ -137,6 +147,12 @@ public class ComprobantesService {
             ResponseEntity<String> response = restTemplate.exchange(endpointUrl, HttpMethod.POST, request,
                     String.class);
 
+            if (bitacoraCorreoService != null && !emailDestino.isBlank()) {
+                bitacoraCorreoService.registrarResultado(
+                        usuario, emailDestino, null, "COMPROBANTE_SPEI",
+                        "Comprobante de transferencia SPEI", true, 1, null, null, false);
+            }
+
             // Crea la respuesta con un mensaje de éxito
             Map<String, String> respuesta = new HashMap<>();
             respuesta.put("mensaje", "Enviado! " + response.getBody());
@@ -144,10 +160,23 @@ public class ComprobantesService {
             return respuesta;
 
         } catch (Exception e) {
+            if (bitacoraCorreoService != null && !emailDestino.isBlank()) {
+                bitacoraCorreoService.registrarResultado(
+                        usuario, emailDestino, null, "COMPROBANTE_SPEI",
+                        "Comprobante de transferencia SPEI", false, 1, null, e.getMessage(), false);
+            }
             // Si ocurre un error, se retorna un mensaje de error
             Map<String, String> errorResponse = new HashMap<>();
             errorResponse.put("mensaje", "Error al obtener el comprobante: " + e.getMessage());
             return errorResponse;
         }
+    }
+
+    private String resolverUsuarioContexto() {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth != null && auth.isAuthenticated() && auth.getName() != null && !"anonymousUser".equals(auth.getName())) {
+            return auth.getName();
+        }
+        return null;
     }
 }

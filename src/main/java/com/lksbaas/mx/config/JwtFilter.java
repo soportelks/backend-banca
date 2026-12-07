@@ -37,9 +37,7 @@ public class JwtFilter extends OncePerRequestFilter {
         String path = request.getRequestURI();
 
         // Excepciones de endpoints públicos
-        if (path.startsWith("/auth") ||
-                path.startsWith("/onboarding") ||
-                path.startsWith("/otp")) {
+        if (path.startsWith("/auth")) {
             filterChain.doFilter(request, response);
             return;
         }

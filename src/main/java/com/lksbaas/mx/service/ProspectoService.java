@@ -168,58 +168,6 @@ public class ProspectoService {
         return respuesta;
     }
 
-    public Map<String, Object> cambiarContrasenaRestauracion(Integer prospectoId, String contrasenaNueva) {
-        Map<String, Object> respuesta = new HashMap<>();
-        try {
-
-            String contrasenaCifrada = aesUtil.cifrar(contrasenaNueva);
-            jdbcTemplate.update(
-                    "UPDATE onboarding.prospecto SET contrasena = ? WHERE prospecto_id = ?",
-                    contrasenaCifrada, prospectoId);
-            respuesta.put(KEY_CODIGO, 0);
-            respuesta.put(KEY_MENSAJE, "contraseña actualizada correctamente");
-
-        } catch (EmptyResultDataAccessException e) {
-            respuesta.put(KEY_CODIGO, 1);
-            respuesta.put(KEY_MENSAJE, TXT_PROSPECTO_NO_ENCONTRADO);
-        } catch (Exception e) {
-            e.printStackTrace();
-            respuesta.put(KEY_CODIGO, 1);
-            respuesta.put(KEY_MENSAJE, "error al actualizar la contraseña");
-        }
-        return respuesta;
-    }
-
-    public Map<String, Object> encriptarContrasena(String contrasena) {
-        Map<String, Object> respuesta = new HashMap<>();
-        try {
-            String contrasenaCifrada = aesUtil.cifrar(contrasena);
-            respuesta.put(KEY_CODIGO, 0);
-            respuesta.put(KEY_MENSAJE, "Contraseña cifrada correctamente");
-            respuesta.put("contraseña", contrasenaCifrada);
-        } catch (Exception e) {
-            e.printStackTrace();
-            respuesta.put(KEY_CODIGO, 1);
-            respuesta.put(KEY_MENSAJE, "Error al cifrar la contraseña");
-        }
-        return respuesta;
-    }
-
-    public Map<String, Object> desencriptarContrasena(String contrasena) {
-        Map<String, Object> respuesta = new HashMap<>();
-        try {
-            String contrasenaDescifrada = aesUtil.descifrar(contrasena);
-            respuesta.put(KEY_CODIGO, 0);
-            respuesta.put(KEY_MENSAJE, "Contraseña actualizada correctamente");
-            respuesta.put("contraseña", contrasenaDescifrada);
-        } catch (Exception e) {
-            e.printStackTrace();
-            respuesta.put(KEY_CODIGO, 1);
-            respuesta.put(KEY_MENSAJE, "Error al desencriptar la contraseña");
-        }
-        return respuesta;
-    }
-
     public String obtenerToken(String numeroTelefono) {
         try {
             List<String> tokens = jdbcTemplate.queryForList(

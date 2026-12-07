@@ -38,6 +38,23 @@ public class ImplSaldoServices {
     @Value("${query.tesoreria.sps_saldomovimientobycliente_json}")
     private String querySaldoAhorroCliente;
 
+    /**
+     * Valida en servidor si el cliente cuenta con saldo suficiente para cubrir un monto calculado.
+     */
+    public boolean validarSaldoCliente(String numeroCliente, BigDecimal montoRequerido, int accion) {
+        if (numeroCliente == null || numeroCliente.isBlank()
+                || montoRequerido == null || montoRequerido.compareTo(BigDecimal.ZERO) <= 0) {
+            return false;
+        }
+        ObjectMapper mapper = new ObjectMapper();
+        ObjectNode root = mapper.createObjectNode();
+        ObjectNode datos = root.putObject("datos");
+        datos.put("numero_cliente", numeroCliente.trim());
+        datos.put("montoConComicion", montoRequerido.toPlainString());
+        root.put("accion", accion);
+        return validarSaldo(root);
+    }
+
     public boolean validarSaldo(ObjectNode json) {
         try {
             ObjectMapper mapper = new ObjectMapper();
