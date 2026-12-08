@@ -13,6 +13,7 @@ import com.lksbaas.mx.model.security.TipoTransaccionSeguridad;
 import com.lksbaas.mx.service.ProspectoService;
 import com.lksbaas.mx.service.security.IBitacoraCorreoService;
 import com.lksbaas.mx.service.security.ICodigoSeguridadService;
+import com.lksbaas.mx.service.security.IDominioCorreoService;
 import com.lksbaas.mx.service.security.INotificadorCodigoSeguridad;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -55,16 +56,20 @@ public class ImplCodigoSeguridadService implements ICodigoSeguridadService {
 
     private final IBitacoraCorreoService bitacoraCorreoService;
 
+    private final IDominioCorreoService dominioCorreoService;
+
     public ImplCodigoSeguridadService(ICodigoTransaccionDAO dao,
                                       INotificadorCodigoSeguridad notificador,
                                       SeguridadCodigoProperties properties,
                                       ProspectoService prospectoService,
-                                      IBitacoraCorreoService bitacoraCorreoService) {
+                                      IBitacoraCorreoService bitacoraCorreoService,
+                                      IDominioCorreoService dominioCorreoService) {
         this.dao = dao;
         this.notificador = notificador;
         this.properties = properties;
         this.prospectoService = prospectoService;
         this.bitacoraCorreoService = bitacoraCorreoService;
+        this.dominioCorreoService = dominioCorreoService;
     }
 
     @Override
@@ -109,6 +114,10 @@ public class ImplCodigoSeguridadService implements ICodigoSeguridadService {
         String correoDestino = properties.resolverCorreoDestino(correoUsuario, solicitud.getCorreoAlternativo());
         if (correoDestino == null || correoDestino.trim().isEmpty()) {
             throw new CodigoSeguridadException("No fue posible determinar un correo electrónico de destino para el usuario");
+        }
+
+        if (!properties.isUsarCorreoPrueba() && dominioCorreoService != null) {
+            dominioCorreoService.validarCorreoPermitido(correoDestino, identificadorUsuario, tipo.name());
         }
 
         // 3. Invalidar cualquier código pendiente previo para este usuario y tipo de transacción

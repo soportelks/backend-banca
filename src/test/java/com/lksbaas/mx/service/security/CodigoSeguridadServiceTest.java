@@ -2,6 +2,7 @@ package com.lksbaas.mx.service.security;
 
 import com.lksbaas.mx.config.SeguridadCodigoProperties;
 import com.lksbaas.mx.dao.security.ICodigoTransaccionDAO;
+import com.lksbaas.mx.exception.CodigoSeguridadException;
 import com.lksbaas.mx.model.Prospecto;
 import com.lksbaas.mx.model.security.CodigoTransaccion;
 import com.lksbaas.mx.model.security.RespuestaCodigoSeguridadDTO;
@@ -11,6 +12,7 @@ import com.lksbaas.mx.model.security.SolicitudValidarCodigoDTO;
 import com.lksbaas.mx.model.security.TipoTransaccionSeguridad;
 import com.lksbaas.mx.service.ProspectoService;
 import com.lksbaas.mx.service.security.IBitacoraCorreoService;
+import com.lksbaas.mx.service.security.IDominioCorreoService;
 import com.lksbaas.mx.service.security.impl.ImplCodigoSeguridadService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -51,6 +53,9 @@ class CodigoSeguridadServiceTest {
 
     @Mock
     private IBitacoraCorreoService bitacoraCorreoService;
+
+    @Mock
+    private IDominioCorreoService dominioCorreoService;
 
     @InjectMocks
     private ImplCodigoSeguridadService service;
@@ -411,5 +416,27 @@ class CodigoSeguridadServiceTest {
         // Exactamente 1 hilo debe haber tenido éxito, los demás fallan porque el código ya no está PENDIENTE
         assertEquals(1, exitos.get(), "Exactamente una solicitud concurrente debió ser exitosa");
         assertEquals(hilos - 1, fallos.get(), "El resto de solicitudes concurrentes debieron ser rechazadas");
+    }
+
+    @Test
+    @DisplayName("Dominio de correo no permitido: rechaza solicitud antes de guardar o enviar OTP")
+    void testGenerarCodigo_DominioNoPermitido() {
+        String usuario = "5512345678";
+        SolicitudCodigoSeguridadDTO solicitud = new SolicitudCodigoSeguridadDTO("TRANSFERENCIA_SPEI");
+
+        Prospecto prospecto = new Prospecto();
+        prospecto.setCorreoElectronico("intruso@fldubai.com");
+        when(prospectoService.getProspecto(usuario)).thenReturn(prospecto);
+        when(properties.resolverCorreoDestino(eq("intruso@fldubai.com"), any())).thenReturn("intruso@fldubai.com");
+        when(properties.isUsarCorreoPrueba()).thenReturn(false);
+        when(dao.obtenerUltimoPorUsuarioYTipo(usuario, TipoTransaccionSeguridad.TRANSFERENCIA_SPEI))
+                .thenReturn(Optional.empty());
+        doThrow(new CodigoSeguridadException("Dominio no autorizado"))
+                .when(dominioCorreoService)
+                .validarCorreoPermitido("intruso@fldubai.com", usuario, "TRANSFERENCIA_SPEI");
+
+        assertThrows(CodigoSeguridadException.class, () -> service.solicitarCodigo(usuario, solicitud));
+        verify(dao, never()).guardar(any());
+        verify(notificador, never()).enviarCodigo(any(), any(), any(), anyInt(), anyBoolean());
     }
 }
