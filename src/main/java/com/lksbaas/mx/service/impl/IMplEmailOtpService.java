@@ -2,6 +2,7 @@ package com.lksbaas.mx.service.impl;
 
 import com.lksbaas.mx.exception.ErrorOperacionException;
 import com.lksbaas.mx.service.security.IBitacoraCorreoService;
+import com.lksbaas.mx.service.security.IDominioCorreoService;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.mail.javamail.JavaMailSender;
@@ -38,9 +39,14 @@ public class IMplEmailOtpService {
 
     private final IBitacoraCorreoService bitacoraCorreoService;
 
-    public IMplEmailOtpService(JavaMailSender mailSender, IBitacoraCorreoService bitacoraCorreoService) {
+    private final IDominioCorreoService dominioCorreoService;
+
+    public IMplEmailOtpService(JavaMailSender mailSender,
+                               IBitacoraCorreoService bitacoraCorreoService,
+                               IDominioCorreoService dominioCorreoService) {
         this.mailSender = mailSender;
         this.bitacoraCorreoService = bitacoraCorreoService;
+        this.dominioCorreoService = dominioCorreoService;
     }
 
     private final Map<String, OtpData> otpStorage = new ConcurrentHashMap<>();
@@ -49,9 +55,12 @@ public class IMplEmailOtpService {
 
     public void sendOtp(String email) {
         String correo = normalizeEmail(email);
+        String usuario = resolverUsuarioContexto();
+        if (dominioCorreoService != null) {
+            dominioCorreoService.validarCorreoPermitido(correo, usuario, "OTP_LEGACY");
+        }
         int otp = generateOtp();
         otpStorage.put(correo, new OtpData(otp, LocalDateTime.now()));
-        String usuario = resolverUsuarioContexto();
         try {
             sendEmailWithRetry(correo, otp, 1);
             if (bitacoraCorreoService != null) {

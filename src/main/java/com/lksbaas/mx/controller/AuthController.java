@@ -3,7 +3,9 @@ package com.lksbaas.mx.controller;
 import org.springframework.http.*;
 import org.springframework.web.bind.annotation.*;
 
+import com.lksbaas.mx.exception.CodigoSeguridadException;
 import com.lksbaas.mx.model.Prospecto;
+import com.lksbaas.mx.model.security.ControlAccesoUsuario;
 import com.lksbaas.mx.model.security.RespuestaCodigoSeguridadDTO;
 import com.lksbaas.mx.model.security.RespuestaValidarCodigoDTO;
 import com.lksbaas.mx.model.security.SolicitudCodigoSeguridadDTO;
@@ -11,7 +13,12 @@ import com.lksbaas.mx.model.security.SolicitudValidarCodigoDTO;
 import com.lksbaas.mx.model.security.TipoTransaccionSeguridad;
 import com.lksbaas.mx.service.ProspectoService;
 import com.lksbaas.mx.service.security.ICodigoSeguridadService;
+import com.lksbaas.mx.service.security.IControlAccesoService;
+import com.lksbaas.mx.service.security.IDominioCorreoService;
 import com.lksbaas.mx.util.JwtUtil;
+import org.springframework.web.context.request.RequestAttributes;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 
 import java.util.*;
 
@@ -22,6 +29,8 @@ import javax.servlet.http.HttpServletRequest;
 public class AuthController {
     private static final String KEY_CODIGO = "codigo";
     private static final String KEY_MENSAJE = "mensaje";
+    private static final String KEY_BLOQUEADO = "bloqueado";
+    private static final String MSG_CUENTA_BLOQUEADA = "Tu cuenta se encuentra bloqueada por intentos fallidos de inicio de sesión. Contacta a soporte para reactivarla.";
 
     private final ProspectoService prospectoService;
 
@@ -29,12 +38,20 @@ public class AuthController {
 
     private final ICodigoSeguridadService codigoSeguridadService;
 
+    private final IControlAccesoService controlAccesoService;
+
+    private final IDominioCorreoService dominioCorreoService;
+
     public AuthController(ProspectoService prospectoService,
                           JwtUtil jwtUtil,
-                          ICodigoSeguridadService codigoSeguridadService) {
+                          ICodigoSeguridadService codigoSeguridadService,
+                          IControlAccesoService controlAccesoService,
+                          IDominioCorreoService dominioCorreoService) {
         this.prospectoService = prospectoService;
         this.jwtUtil = jwtUtil;
         this.codigoSeguridadService = codigoSeguridadService;
+        this.controlAccesoService = controlAccesoService;
+        this.dominioCorreoService = dominioCorreoService;
     }
 
     @PostMapping("/login")
@@ -48,9 +65,38 @@ public class AuthController {
         }
 
         String numeroLimpio = numero.trim();
+        HttpServletRequest httpReq = obtenerRequestActual();
+        String ip = extraerIpOrigen(httpReq);
+        String userAgent = extraerUserAgent(httpReq);
+
+        if (controlAccesoService.estaBloqueado(numeroLimpio)) {
+            controlAccesoService.registrarEventoAcceso(
+                    numeroLimpio, null, "LOGIN_CUENTA_BLOQUEADA", false, null,
+                    "Intento de inicio de sesión sobre cuenta bloqueada", ip, userAgent);
+            return ResponseEntity.status(HttpStatus.LOCKED).body(
+                    Map.of(KEY_CODIGO, 1, KEY_BLOQUEADO, true, KEY_MENSAJE, MSG_CUENTA_BLOQUEADA));
+        }
+
         Prospecto p = prospectoService.getProspecto(numeroLimpio);
 
-        if (p == null || !prospectoService.validarCredenciales(numeroLimpio, password)) {
+        if (p == null) {
+            controlAccesoService.registrarEventoAcceso(
+                    numeroLimpio, null, "LOGIN_USUARIO_NO_EXISTE", false, null,
+                    "Intento de inicio de sesión con usuario inexistente", ip, userAgent);
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(
+                    Map.of(KEY_CODIGO, 1, KEY_MENSAJE, "Credenciales inválidas"));
+        }
+
+        if (!prospectoService.validarCredenciales(numeroLimpio, password)) {
+            ControlAccesoUsuario estado = controlAccesoService.registrarIntentoFallido(
+                    numeroLimpio, p.getCorreoElectronico(), "Contraseña incorrecta", ip, userAgent);
+            if (estado != null && estado.isBloqueado()) {
+                prospectoService.eliminarToken(numeroLimpio);
+                return ResponseEntity.status(HttpStatus.LOCKED).body(Map.of(
+                        KEY_CODIGO, 1,
+                        KEY_BLOQUEADO, true,
+                        KEY_MENSAJE, "Tu cuenta ha sido bloqueada por exceder el límite de intentos fallidos de inicio de sesión. Contacta a soporte para reactivarla."));
+            }
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(
                     Map.of(KEY_CODIGO, 1, KEY_MENSAJE, "Credenciales inválidas"));
         }
@@ -68,14 +114,26 @@ public class AuthController {
                     KEY_MENSAJE, "Tu cuenta no tiene un correo electrónico registrado, no es posible enviar el código de verificación."));
         }
 
-        RespuestaCodigoSeguridadDTO otpResp = codigoSeguridadService.solicitarCodigo(
-                numeroLimpio, new SolicitudCodigoSeguridadDTO(TipoTransaccionSeguridad.INICIO_SESION.name()));
+        RespuestaCodigoSeguridadDTO otpResp;
+        try {
+            dominioCorreoService.validarCorreoPermitido(
+                    p.getCorreoElectronico(), numeroLimpio, TipoTransaccionSeguridad.INICIO_SESION.name());
+            otpResp = codigoSeguridadService.solicitarCodigo(
+                    numeroLimpio, new SolicitudCodigoSeguridadDTO(TipoTransaccionSeguridad.INICIO_SESION.name()));
+        } catch (CodigoSeguridadException e) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(
+                    Map.of(KEY_CODIGO, 1, KEY_MENSAJE, e.getMessage()));
+        }
 
         if (otpResp.getCodigo() == 429) {
             return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).body(Map.of(
                     KEY_CODIGO, 429,
                     KEY_MENSAJE, otpResp.getMensaje()));
         }
+
+        controlAccesoService.registrarEventoAcceso(
+                numeroLimpio, p.getCorreoElectronico(), "LOGIN_OTP_ENVIADO", true, 0,
+                "Credenciales válidas, código 2FA enviado", ip, userAgent);
 
         Map<String, Object> infoOtp = new HashMap<>();
         infoOtp.put("tokenSolicitud", otpResp.getTokenSolicitud());
@@ -109,6 +167,23 @@ public class AuthController {
         }
 
         String numeroLimpio = numero.trim();
+        HttpServletRequest httpReq = obtenerRequestActual();
+        String ip = extraerIpOrigen(httpReq);
+        String userAgent = extraerUserAgent(httpReq);
+
+        if (controlAccesoService.estaBloqueado(numeroLimpio)) {
+            controlAccesoService.registrarEventoAcceso(
+                    numeroLimpio, null, "LOGIN_CUENTA_BLOQUEADA", false, null,
+                    "Intento de verificación OTP sobre cuenta bloqueada", ip, userAgent);
+            Map<String, Object> bloqueadoResp = new HashMap<>();
+            bloqueadoResp.put(KEY_CODIGO, 2);
+            bloqueadoResp.put("valido", false);
+            bloqueadoResp.put(KEY_BLOQUEADO, true);
+            bloqueadoResp.put("intentosRestantes", 0);
+            bloqueadoResp.put(KEY_MENSAJE, MSG_CUENTA_BLOQUEADA);
+            return ResponseEntity.ok(bloqueadoResp);
+        }
+
         RespuestaValidarCodigoDTO res = codigoSeguridadService.validarCodigo(
                 numeroLimpio,
                 new SolicitudValidarCodigoDTO(
@@ -117,6 +192,26 @@ public class AuthController {
                         tokenSolicitud.trim()));
 
         if (!res.isValido()) {
+            Prospecto pExistente = prospectoService.getProspecto(numeroLimpio);
+            if (pExistente != null) {
+                ControlAccesoUsuario estado = controlAccesoService.registrarIntentoFallido(
+                        numeroLimpio, pExistente.getCorreoElectronico(),
+                        "Código OTP de inicio de sesión incorrecto", ip, userAgent);
+                if (estado != null && estado.isBloqueado()) {
+                    prospectoService.eliminarToken(numeroLimpio);
+                    Map<String, Object> bloqueadoResp = new HashMap<>();
+                    bloqueadoResp.put(KEY_CODIGO, 2);
+                    bloqueadoResp.put("valido", false);
+                    bloqueadoResp.put(KEY_BLOQUEADO, true);
+                    bloqueadoResp.put("intentosRestantes", 0);
+                    bloqueadoResp.put(KEY_MENSAJE, "Tu cuenta ha sido bloqueada por exceder el límite de intentos fallidos de inicio de sesión. Contacta a soporte para reactivarla.");
+                    return ResponseEntity.ok(bloqueadoResp);
+                }
+            } else {
+                controlAccesoService.registrarEventoAcceso(
+                        numeroLimpio, null, "LOGIN_USUARIO_NO_EXISTE", false, null,
+                        "Intento de verificación OTP con usuario inexistente", ip, userAgent);
+            }
             Map<String, Object> fallo = new HashMap<>();
             fallo.put(KEY_CODIGO, res.getCodigo());
             fallo.put("valido", false);
@@ -145,6 +240,14 @@ public class AuthController {
             return ResponseEntity.ok(validacion);
         }
 
+        try {
+            dominioCorreoService.validarCorreoPermitido(
+                    p.getCorreoElectronico(), numeroLimpio, TipoTransaccionSeguridad.INICIO_SESION.name());
+        } catch (CodigoSeguridadException e) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(
+                    Map.of(KEY_CODIGO, 1, "valido", false, KEY_MENSAJE, e.getMessage()));
+        }
+
         String tokenActual = p.getTokenSesion();
         if (tokenActual != null && jwtUtil.tokenValido(tokenActual)) {
             prospectoService.eliminarToken(numeroLimpio);
@@ -156,6 +259,8 @@ public class AuthController {
         String newToken = jwtUtil.generateToken(claims, numeroLimpio);
         prospectoService.guardarToken(numeroLimpio, newToken);
 
+        controlAccesoService.registrarLoginExitoso(numeroLimpio, p.getCorreoElectronico(), ip, userAgent);
+
         Map<String, Object> response = new HashMap<>();
         response.put(KEY_CODIGO, 0);
         response.put("valido", true);
@@ -165,6 +270,36 @@ public class AuthController {
                 "token", newToken));
 
         return ResponseEntity.ok(response);
+    }
+
+    private HttpServletRequest obtenerRequestActual() {
+        RequestAttributes attrs = RequestContextHolder.getRequestAttributes();
+        if (attrs instanceof ServletRequestAttributes servletAttrs) {
+            return servletAttrs.getRequest();
+        }
+        return null;
+    }
+
+    private String extraerIpOrigen(HttpServletRequest req) {
+        if (req == null) {
+            return null;
+        }
+        String forwarded = req.getHeader("X-Forwarded-For");
+        if (forwarded != null && !forwarded.isBlank()) {
+            return forwarded.split(",")[0].trim();
+        }
+        return req.getRemoteAddr();
+    }
+
+    private String extraerUserAgent(HttpServletRequest req) {
+        if (req == null) {
+            return null;
+        }
+        String ua = req.getHeader("User-Agent");
+        if (ua == null || ua.isBlank()) {
+            return null;
+        }
+        return ua.length() > 255 ? ua.substring(0, 255) : ua;
     }
 
     private Map<String, Object> construirClaimsUsuario(Prospecto p) {

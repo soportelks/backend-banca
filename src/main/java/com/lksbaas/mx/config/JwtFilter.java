@@ -1,6 +1,7 @@
 package com.lksbaas.mx.config;
 
 import com.lksbaas.mx.service.ProspectoService;
+import com.lksbaas.mx.service.security.IControlAccesoService;
 import com.lksbaas.mx.util.JwtUtil;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -24,9 +25,14 @@ public class JwtFilter extends OncePerRequestFilter {
 
     private final ProspectoService prospectoService;
 
-    public JwtFilter(JwtUtil jwtUtil, ProspectoService prospectoService) {
+    private final IControlAccesoService controlAccesoService;
+
+    public JwtFilter(JwtUtil jwtUtil,
+                     ProspectoService prospectoService,
+                     IControlAccesoService controlAccesoService) {
         this.jwtUtil = jwtUtil;
         this.prospectoService = prospectoService;
+        this.controlAccesoService = controlAccesoService;
     }
 
     @Override
@@ -85,6 +91,10 @@ public class JwtFilter extends OncePerRequestFilter {
         String tokenGuardado = prospectoService.obtenerToken(numero);
         if (tokenGuardado == null || !token.equals(tokenGuardado)) {
             return "Sesión expirada. Inicia sesión nuevamente.";
+        }
+
+        if (controlAccesoService != null && controlAccesoService.estaBloqueado(numero)) {
+            return "Tu cuenta se encuentra bloqueada. Contacta a soporte.";
         }
 
         UsernamePasswordAuthenticationToken authentication = new UsernamePasswordAuthenticationToken(numero,

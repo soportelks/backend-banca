@@ -11,6 +11,7 @@ import org.springframework.web.client.RestTemplate;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.lksbaas.mx.service.security.IBitacoraCorreoService;
+import com.lksbaas.mx.service.security.IDominioCorreoService;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import java.util.HashMap;
@@ -35,9 +36,14 @@ public class ComprobantesService {
 
     private final IBitacoraCorreoService bitacoraCorreoService;
 
-    public ComprobantesService(ImplFirmaServices firma, IBitacoraCorreoService bitacoraCorreoService) {
+    private final IDominioCorreoService dominioCorreoService;
+
+    public ComprobantesService(ImplFirmaServices firma,
+                               IBitacoraCorreoService bitacoraCorreoService,
+                               IDominioCorreoService dominioCorreoService) {
         this.firma = firma;
         this.bitacoraCorreoService = bitacoraCorreoService;
+        this.dominioCorreoService = dominioCorreoService;
     }
 
     @Value("${stp.emulacion.enabled:false}")
@@ -134,6 +140,9 @@ public class ComprobantesService {
                 ? json.get("emailUser").asText().trim()
                 : "";
         String usuario = resolverUsuarioContexto();
+        if (dominioCorreoService != null) {
+            dominioCorreoService.validarCorreoPermitido(emailDestino, usuario, "COMPROBANTE_SPEI");
+        }
         try {
             RestTemplate restTemplate = new RestTemplate();
             String endpointUrl = urlBanca + "/api/auth/retiro";

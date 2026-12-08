@@ -255,6 +255,9 @@ public class TesoreriaController {
 		try {
 			Map<String, String> respuesta = comprobantesService.enviarComprobantePorEmail(json);
 			return ResponseEntity.ok(respuesta);
+		} catch (CodigoSeguridadException e) {
+			return ResponseEntity.status(HttpStatus.FORBIDDEN).body(
+					Map.of("mensaje", e.getMessage()));
 		} catch (Exception e) {
 			Map<String, String> errorResponse = Map.of(
 					"mensaje", "Error al obtener el comprobante: " + e.getMessage());
