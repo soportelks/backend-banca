@@ -1,39 +1,27 @@
-
-FROM maven:3.9.2-eclipse-temurin-17 AS build
-
-WORKDIR /app
-
-# Copiar pom.xml e instalar dependencias (cacheable)
+FROM maven:3.9-eclipse-temurin-17 AS build
+WORKDIR /build
 COPY pom.xml .
 RUN mvn dependency:go-offline -B
-
-# Copiar código fuente y generar el JAR
 COPY src ./src
+RUN mvn clean package -DskipTests -B
 
-# Construir el JAR ejecutable con Spring Boot (omitimos tests)
-RUN mvn clean package -DskipTests
-
-
-FROM gcr.io/distroless/java17-debian11:nonroot
-
-# Seguridad: usar usuario no root
-USER nonroot:nonroot
-
-WORKDIR /app
-
-# Zona horaria
-COPY --from=build /usr/share/zoneinfo/America/Mexico_City /usr/share/zoneinfo/America/Mexico_City
+FROM eclipse-temurin:17-jre
 ENV TZ=America/Mexico_City
 
-# Fuente mínima (para PDFs o texto)
-COPY --from=build /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
+ARG APP_UID=10001
+ARG APP_GID=10001
 
-# Usamos ARG para recibir el nombre del JAR desde el pipeline
-ARG JAR_FILE=target/*.jar
-COPY --from=build /app/${JAR_FILE} app.jar
+RUN groupadd --gid ${APP_GID} --system appgroup \
+    && useradd --uid ${APP_UID} --gid ${APP_GID} --system --no-create-home --shell /usr/sbin/nologin appuser \
+    && mkdir -p /app /app/tmp \
+    && chown root:appgroup /app \
+    && chmod 0550 /app \
+    && chown ${APP_UID}:${APP_GID} /app/tmp \
+    && chmod 0700 /app/tmp
 
-# Exponer puerto
+WORKDIR /app
+COPY --from=build --chown=root:appgroup --chmod=0440 /build/target/ms-onboarding-0.0.1-SNAPSHOT.jar /app/app.jar
+
+USER 10001:10001
 EXPOSE 9080
-
-# Comando de inicio
-ENTRYPOINT ["java", "-jar", "app.jar"]
+ENTRYPOINT ["java", "-Djava.io.tmpdir=/app/tmp", "-XX:+UseContainerSupport", "-XX:MaxRAMPercentage=75.0", "-jar", "/app/app.jar"]
