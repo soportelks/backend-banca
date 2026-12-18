@@ -58,22 +58,22 @@ public class ImplControlAccesoUsuarioDAO implements IControlAccesoUsuarioDAO {
                 ON CONFLICT (identificador_usuario) DO UPDATE SET
                     activo = CASE
                         WHEN seguridad.control_acceso_usuario.activo = FALSE THEN FALSE
-                        WHEN (CASE WHEN seguridad.control_acceso_usuario.intentos_fallidos > ? THEN 1 ELSE seguridad.control_acceso_usuario.intentos_fallidos + 1 END) > ? THEN FALSE
+                        WHEN (CASE WHEN seguridad.control_acceso_usuario.intentos_fallidos >= ? THEN 1 ELSE seguridad.control_acceso_usuario.intentos_fallidos + 1 END) >= ? THEN FALSE
                         ELSE TRUE
                     END,
                     intentos_fallidos = CASE
-                        WHEN seguridad.control_acceso_usuario.activo = TRUE AND seguridad.control_acceso_usuario.intentos_fallidos > ? THEN 1
+                        WHEN seguridad.control_acceso_usuario.activo = TRUE AND seguridad.control_acceso_usuario.intentos_fallidos >= ? THEN 1
                         ELSE seguridad.control_acceso_usuario.intentos_fallidos + 1
                     END,
                     motivo_bloqueo = CASE
                         WHEN seguridad.control_acceso_usuario.activo = FALSE THEN COALESCE(seguridad.control_acceso_usuario.motivo_bloqueo, ?)
-                        WHEN (CASE WHEN seguridad.control_acceso_usuario.intentos_fallidos > ? THEN 1 ELSE seguridad.control_acceso_usuario.intentos_fallidos + 1 END) > ? THEN ?
+                        WHEN (CASE WHEN seguridad.control_acceso_usuario.intentos_fallidos >= ? THEN 1 ELSE seguridad.control_acceso_usuario.intentos_fallidos + 1 END) >= ? THEN ?
                         ELSE NULL
                     END,
                     fecha_ultimo_intento = NOW(),
                     fecha_bloqueo = CASE
                         WHEN seguridad.control_acceso_usuario.activo = FALSE THEN COALESCE(seguridad.control_acceso_usuario.fecha_bloqueo, NOW())
-                        WHEN (CASE WHEN seguridad.control_acceso_usuario.intentos_fallidos > ? THEN 1 ELSE seguridad.control_acceso_usuario.intentos_fallidos + 1 END) > ? THEN NOW()
+                        WHEN (CASE WHEN seguridad.control_acceso_usuario.intentos_fallidos >= ? THEN 1 ELSE seguridad.control_acceso_usuario.intentos_fallidos + 1 END) >= ? THEN NOW()
                         ELSE NULL
                     END,
                     fecha_actualizacion = NOW()

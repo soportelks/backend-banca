@@ -2,10 +2,12 @@ package com.lksbaas.mx.service.security.impl;
 
 import com.lksbaas.mx.dao.security.IControlAccesoUsuarioDAO;
 import com.lksbaas.mx.model.security.ControlAccesoUsuario;
+import com.lksbaas.mx.service.security.IAlertaSeguridadEmailService;
 import com.lksbaas.mx.service.security.IBitacoraAccesoService;
 import com.lksbaas.mx.service.security.IControlAccesoService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
@@ -13,23 +15,36 @@ import java.util.Optional;
 
 /**
  * Servicio de control de acceso por intentos fallidos de inicio de sesión.
- * Bloquea la cuenta (activo = FALSE) cuando se superan los intentos permitidos (por defecto 3).
+ * Emite alerta por correo al 5to intento fallido y bloquea la cuenta (activo = FALSE) al 7mo intento.
  */
 @Service
 public class ImplControlAccesoService implements IControlAccesoService {
 
     private static final Logger log = LoggerFactory.getLogger(ImplControlAccesoService.class);
 
-    @Value("${seguridad.login.max-intentos-fallidos:3}")
-    private int maxIntentosPermitidos = 3;
+    @Value("${seguridad.login.max-intentos-fallidos:7}")
+    private int maxIntentosPermitidos = 7;
+
+    @Value("${seguridad.login.alerta-intentos-fallidos:5}")
+    private int umbralAlertaIntentos = 5;
 
     private final IControlAccesoUsuarioDAO dao;
     private final IBitacoraAccesoService bitacoraAccesoService;
+    private final IAlertaSeguridadEmailService alertaSeguridadEmailService;
 
     public ImplControlAccesoService(IControlAccesoUsuarioDAO dao,
                                     IBitacoraAccesoService bitacoraAccesoService) {
+        this(dao, bitacoraAccesoService, null);
+    }
+
+    @Autowired
+    public ImplControlAccesoService(
+            IControlAccesoUsuarioDAO dao,
+            IBitacoraAccesoService bitacoraAccesoService,
+            @Autowired(required = false) IAlertaSeguridadEmailService alertaSeguridadEmailService) {
         this.dao = dao;
         this.bitacoraAccesoService = bitacoraAccesoService;
+        this.alertaSeguridadEmailService = alertaSeguridadEmailService;
     }
 
     @Override
@@ -39,6 +54,15 @@ public class ImplControlAccesoService implements IControlAccesoService {
 
     public void setMaxIntentosPermitidos(int maxIntentosPermitidos) {
         this.maxIntentosPermitidos = maxIntentosPermitidos;
+    }
+
+    @Override
+    public int getUmbralAlertaIntentos() {
+        return Math.max(1, umbralAlertaIntentos);
+    }
+
+    public void setUmbralAlertaIntentos(int umbralAlertaIntentos) {
+        this.umbralAlertaIntentos = umbralAlertaIntentos;
     }
 
     @Override
@@ -66,18 +90,35 @@ public class ImplControlAccesoService implements IControlAccesoService {
             return null;
         }
 
+        String usuario = identificadorUsuario.trim();
         int limite = getMaxIntentosPermitidos();
-        String motivoBloqueo = "Cuenta bloqueada por superar " + limite + " intentos fallidos de inicio de sesión";
-        ControlAccesoUsuario estado = dao.registrarIntentoFallido(identificadorUsuario.trim(), limite, motivoBloqueo);
+        int umbralAlerta = getUmbralAlertaIntentos();
+        String motivoBloqueo = "Cuenta bloqueada por alcanzar " + limite + " intentos fallidos de inicio de sesión";
+        ControlAccesoUsuario estado = dao.registrarIntentoFallido(usuario, limite, motivoBloqueo);
 
         boolean bloqueado = estado != null && estado.isBloqueado();
         Integer intentos = estado != null ? estado.getIntentosFallidos() : null;
-        String evento = bloqueado ? "LOGIN_CUENTA_BLOQUEADA" : "LOGIN_INTENTO_FALLIDO";
-        String detalleCompleto = (detalle != null ? detalle : "Intento fallido de inicio de sesión")
-                + (bloqueado ? " — " + motivoBloqueo : "");
+        String baseDetalle = detalle != null ? detalle : "Intento fallido de inicio de sesión";
 
-        registrarEventoAcceso(identificadorUsuario.trim(), correoElectronico, evento, false,
-                intentos, detalleCompleto, ipOrigen, userAgent);
+        if (bloqueado) {
+            registrarEventoAcceso(usuario, correoElectronico, "LOGIN_CUENTA_BLOQUEADA", false,
+                    intentos, baseDetalle + " — " + motivoBloqueo, ipOrigen, userAgent);
+            if (alertaSeguridadEmailService != null) {
+                alertaSeguridadEmailService.enviarAlertaCuentaBloqueada(
+                        usuario, correoElectronico, limite, ipOrigen, userAgent);
+            }
+        } else if (intentos != null && intentos == umbralAlerta) {
+            String detalleAlerta = baseDetalle + " — Alerta de seguridad enviada (" + intentos + " de " + limite + " intentos)";
+            registrarEventoAcceso(usuario, correoElectronico, "LOGIN_ALERTA_INTENTOS", false,
+                    intentos, detalleAlerta, ipOrigen, userAgent);
+            if (alertaSeguridadEmailService != null) {
+                alertaSeguridadEmailService.enviarAlertaIntentosFallidos(
+                        usuario, correoElectronico, intentos, limite, ipOrigen, userAgent);
+            }
+        } else {
+            registrarEventoAcceso(usuario, correoElectronico, "LOGIN_INTENTO_FALLIDO", false,
+                    intentos, baseDetalle, ipOrigen, userAgent);
+        }
 
         return estado;
     }

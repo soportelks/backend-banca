@@ -43,10 +43,10 @@ public class ImplBitacoraAccesoService implements IBitacoraAccesoService {
         String uaLimpio = recorte(userAgent, 255);
 
         if (exitoso) {
-            log.info("[SEGURIDAD-ACCESO] evento={} | usuario={} | correo={} | ip={} | detalle={}",
+            log.debug("[SEGURIDAD-ACCESO] evento={} | usuario={} | correo={} | ip={} | detalle={}",
                     eventoLimpio, usuarioLimpio, correoLimpio, ipLimpia, detalle);
         } else {
-            log.warn("[SEGURIDAD-ACCESO] evento={} | usuario={} | correo={} | intentos={} | ip={} | detalle={}",
+            log.debug("[SEGURIDAD-ACCESO] evento={} | usuario={} | correo={} | intentos={} | ip={} | detalle={}",
                     eventoLimpio, usuarioLimpio, correoLimpio, intentosFallidos, ipLimpia, detalle);
         }
 
