@@ -57,3 +57,7 @@ application.yml
 sonar-*.json
 cambios.diff
 estado.txt
+
+### Documentos internos / incidentes que no deben versionarse ###
+docs/Informe_Incidente_*.pdf
+docs/RUNBOOK_*
