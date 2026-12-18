@@ -3,7 +3,9 @@ package com.lksbaas.mx.controller;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.lksbaas.mx.model.Request;
 import com.lksbaas.mx.service.IDinamicoService;
+import com.lksbaas.mx.service.impl.CatalogoInstitucionesService;
 import com.lksbaas.mx.service.impl.ImplUtilsServices;
+import com.lksbaas.mx.v2.api.dto.InstitucionSpeiDto;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -15,12 +17,14 @@ import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
+import java.util.List;
 import java.util.Map;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @ExtendWith(MockitoExtension.class)
@@ -33,6 +37,9 @@ class CatalogosControllerTest {
 
     @Mock
     private ImplUtilsServices utilsServices;
+
+    @Mock
+    private CatalogoInstitucionesService catalogoInstitucionesService;
 
     @InjectMocks
     private CatalogosController controller;
@@ -83,6 +90,27 @@ class CatalogosControllerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(mapper.writeValueAsString(request)))
                 .andExpect(status().isOk());
+    }
+
+    @Test
+    @DisplayName("getInstitucionesSpei retorna 200 con lista de instituciones y maneja error 500")
+    void testInstitucionesSpei() throws Exception {
+        when(catalogoInstitucionesService.listarInstituciones())
+                .thenReturn(List.of(new InstitucionSpeiDto(40012, "BBVA MEXICO", "012")));
+
+        mockMvc.perform(get("/catalogo/instituciones"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.codigo").value(0))
+                .andExpect(jsonPath("$.info[0].clave").value(40012))
+                .andExpect(jsonPath("$.info[0].participante").value("BBVA MEXICO"))
+                .andExpect(jsonPath("$.info[0].inicioClabe").value("012"));
+
+        when(catalogoInstitucionesService.listarInstituciones())
+                .thenThrow(new RuntimeException("DB error"));
+
+        mockMvc.perform(get("/catalogo/instituciones"))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.codigo").value(1));
     }
 }
 

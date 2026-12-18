@@ -7,8 +7,11 @@ import com.lksbaas.mx.model.RequestParam;
 import com.lksbaas.mx.model.security.TipoTransaccionSeguridad;
 import com.lksbaas.mx.service.IDinamicoService;
 import com.lksbaas.mx.service.security.SeguridadTransaccionalHelper;
+import com.lksbaas.mx.service.security.ValidadorSpeiInput;
+import com.lksbaas.mx.v2.application.service.MatrizAntifraudeService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
@@ -60,6 +63,7 @@ public class ImplPagosMasivosServices {
     private static final String KEY_MINUTOS_RESTANTES = "minutosRestantes";
     private static final String KEY_SEGUNDOS_RESTANTES = "segundosRestantes";
     private static final String TXT_NO_FUE_POSIBLE_VALIDAR_EL_CO = "No fue posible validar el control de duplicados. Intenta nuevamente.";
+    private static final int MAX_ORDENES_POR_LOTE = 250;
 
 
     private static final Logger log = LoggerFactory.getLogger(ImplPagosMasivosServices.class);
@@ -78,6 +82,8 @@ public class ImplPagosMasivosServices {
 
     private final SeguridadTransaccionalHelper seguridadHelper;
 
+    private final MatrizAntifraudeService matrizAntifraudeService;
+
     public ImplPagosMasivosServices(IDinamicoService service,
                                     ImplUtilsServices utils,
                                     ImplSaldoServices saldos,
@@ -85,6 +91,18 @@ public class ImplPagosMasivosServices {
                                     JdbcTemplate jdbcTemplate,
                                     ImplComicionesServices comiciones,
                                     SeguridadTransaccionalHelper seguridadHelper) {
+        this(service, utils, saldos, firma, jdbcTemplate, comiciones, seguridadHelper, null);
+    }
+
+    @Autowired
+    public ImplPagosMasivosServices(IDinamicoService service,
+                                    ImplUtilsServices utils,
+                                    ImplSaldoServices saldos,
+                                    ImplFirmaServices firma,
+                                    JdbcTemplate jdbcTemplate,
+                                    ImplComicionesServices comiciones,
+                                    SeguridadTransaccionalHelper seguridadHelper,
+                                    @Autowired(required = false) MatrizAntifraudeService matrizAntifraudeService) {
         this.service = service;
         this.utils = utils;
         this.saldos = saldos;
@@ -92,6 +110,7 @@ public class ImplPagosMasivosServices {
         this.jdbcTemplate = jdbcTemplate;
         this.comiciones = comiciones;
         this.seguridadHelper = seguridadHelper;
+        this.matrizAntifraudeService = matrizAntifraudeService;
     }
 
     @Value("${url-pagos}")
@@ -141,7 +160,9 @@ public class ImplPagosMasivosServices {
             String tokenAutorizacion = json != null && json.hasNonNull("tokenAutorizacion")
                     ? json.get("tokenAutorizacion").asText()
                     : null;
-            seguridadHelper.exigirAutorizacionVigente(TipoTransaccionSeguridad.DISPERSION_MASIVA, tokenAutorizacion);
+            if (tokenAutorizacion == null || tokenAutorizacion.trim().isEmpty()) {
+                throw new CodigoSeguridadException("Se requiere autorización con código de Google Authenticator.");
+            }
 
             String fechaOperacion = utils.obtenerFechaOperacion().get(KEY_FECHA_OPERACION);
             String numeroCliente = prospecto.getNumeroCliente().trim();
@@ -158,26 +179,53 @@ public class ImplPagosMasivosServices {
                 respuesta.put(KEY_MENSAJE, "La lista de pagos se encuentra vacía");
                 return mapper.writeValueAsString(respuesta);
             }
+            if (pagosArray.size() > MAX_ORDENES_POR_LOTE) {
+                throw new IllegalArgumentException(
+                        "El lote supera el máximo permitido de " + MAX_ORDENES_POR_LOTE + " órdenes por dispersión.");
+            }
 
             // 1. Obtener o calcular clave de idempotencia
             if (json.hasNonNull(KEY_IDEMPOTENCY_KEY) && !json.get(KEY_IDEMPOTENCY_KEY).asText().isBlank()) {
                 idempotencyKey = json.get(KEY_IDEMPOTENCY_KEY).asText().trim();
+                ValidadorSpeiInput.validarIdempotencyKey(idempotencyKey);
             } else {
                 long hashVal = json.toString().hashCode();
                 idempotencyKey = "LOTE_" + numeroCliente + "_" + fechaOperacion + "_" + pagosArray.size() + "_" + Math.abs(hashVal);
             }
 
-            // 2. Calcular suma total exacta con BigDecimal y validar montos > 0
+            // 2. Validar por lista blanca cada orden y calcular suma total exacta con BigDecimal
             BigDecimal sumaTotalMontos = BigDecimal.ZERO;
+            List<MatrizAntifraudeService.OrdenMasivaItem> itemsAntifraude = new ArrayList<>(pagosArray.size());
+            List<String> detalleCanonico = new ArrayList<>(pagosArray.size());
             for (JsonNode pago : pagosArray) {
-                if (!pago.hasNonNull(KEY_MONTO)) {
-                    throw new ErrorOperacionException("Todos los pagos del lote deben incluir un monto válido.");
+                if (pago == null || !pago.isObject()) {
+                    throw new IllegalArgumentException("Cada pago del lote debe ser un objeto válido.");
                 }
+                ValidadorSpeiInput.validarYNormalizarOrden((ObjectNode) pago);
                 BigDecimal montoItem = new BigDecimal(ImplFirmaServices.formatearMonto(pago.get(KEY_MONTO).asText()));
                 if (montoItem.compareTo(BigDecimal.ZERO) <= 0) {
-                    throw new ErrorOperacionException("Todos los montos de la dispersión deben ser mayores a cero.");
+                    throw new IllegalArgumentException("Todos los montos de la dispersión deben ser mayores a cero.");
                 }
+                String cuentaBenItem = pago.path("cuentaBeneficiario").asText("");
                 sumaTotalMontos = sumaTotalMontos.add(montoItem);
+                itemsAntifraude.add(new MatrizAntifraudeService.OrdenMasivaItem(
+                        cuentaBenItem,
+                        montoItem,
+                        pago.path("conceptoPago").asText("")
+                ));
+                detalleCanonico.add(cuentaBenItem.trim() + ":" + montoItem.setScale(2, RoundingMode.HALF_UP).toPlainString());
+            }
+
+            String payloadCanonica = SeguridadTransaccionalHelper.construirPayloadDispersionMasiva(
+                    numeroCliente, pagosArray.size(), sumaTotalMontos, detalleCanonico);
+            seguridadHelper.exigirAutorizacionVigente(
+                    TipoTransaccionSeguridad.DISPERSION_MASIVA,
+                    tokenAutorizacion,
+                    payloadCanonica
+            );
+
+            if (matrizAntifraudeService != null) {
+                matrizAntifraudeService.validarLoteMasivo(numeroCliente, itemsAntifraude, sumaTotalMontos);
             }
 
             // 3. VALIDACIÓN DE SEGURIDAD: COOLDOWN DE 10 MINUTOS
@@ -270,7 +318,7 @@ public class ImplPagosMasivosServices {
                         respuesta.put(KEY_MENSAJE, "Este lote de nómina ya fue registrado con estatus " + estatus + ".");
                     }
                     return mapper.writeValueAsString(respuesta);
-                } catch (CodigoSeguridadException e) {
+                } catch (CodigoSeguridadException | IllegalArgumentException e) {
             throw e;
         } catch (JsonProcessingException e) {
                     throw e;
@@ -285,7 +333,11 @@ public class ImplPagosMasivosServices {
 
             // 5. Consumir token de autorización de forma atómica al reclamar el lote
             try {
-                seguridadHelper.exigirYConsumirAutorizacion(TipoTransaccionSeguridad.DISPERSION_MASIVA, tokenAutorizacion);
+                seguridadHelper.exigirYConsumirAutorizacion(
+                        TipoTransaccionSeguridad.DISPERSION_MASIVA,
+                        tokenAutorizacion,
+                        payloadCanonica
+                );
             } catch (CodigoSeguridadException e) {
                 liberarLote(idempotencyKey);
                 throw e;
@@ -539,6 +591,11 @@ public class ImplPagosMasivosServices {
 
             actualizarCooldownCompletado(idempotencyKey);
 
+            if (matrizAntifraudeService != null && exitosos > 0) {
+                matrizAntifraudeService.registrarLoteMasivoExitoso(
+                        numeroCliente, idempotencyKey, exitosos, sumaTotalMontos);
+            }
+
             return respuestaStr;
 
         } catch (CodigoSeguridadException e) {
@@ -551,6 +608,8 @@ public class ImplPagosMasivosServices {
             marcarLoteFallido(idempotencyKey);
             marcarCooldownFallido(idempotencyKey);
             throw new ErrorOperacionException("Formato numérico inválido en montos de nómina", e);
+        } catch (IllegalArgumentException e) {
+            throw e;
         } catch (Exception e) {
             marcarLoteFallido(idempotencyKey);
             marcarCooldownFallido(idempotencyKey);

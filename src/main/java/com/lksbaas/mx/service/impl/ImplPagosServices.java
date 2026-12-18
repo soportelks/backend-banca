@@ -1,13 +1,17 @@
 package com.lksbaas.mx.service.impl;
 
+import com.lksbaas.mx.exception.CodigoSeguridadException;
 import com.lksbaas.mx.exception.ErrorOperacionException;
 import com.lksbaas.mx.model.Prospecto;
 import com.lksbaas.mx.model.RequestParam;
 import com.lksbaas.mx.model.security.TipoTransaccionSeguridad;
 import com.lksbaas.mx.service.IDinamicoService;
 import com.lksbaas.mx.service.security.SeguridadTransaccionalHelper;
+import com.lksbaas.mx.service.security.ValidadorSpeiInput;
+import com.lksbaas.mx.v2.application.service.MatrizAntifraudeService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.beans.factory.annotation.Value;
 
@@ -65,6 +69,8 @@ public class ImplPagosServices {
 
     private final SeguridadTransaccionalHelper seguridadHelper;
 
+    private final MatrizAntifraudeService matrizAntifraudeService;
+
     public ImplPagosServices(IDinamicoService service,
                              ImplUtilsServices utils,
                              ImplSaldoServices saldos,
@@ -72,6 +78,18 @@ public class ImplPagosServices {
                              JdbcTemplate jdbcTemplate,
                              ImplComicionesServices comiciones,
                              SeguridadTransaccionalHelper seguridadHelper) {
+        this(service, utils, saldos, firma, jdbcTemplate, comiciones, seguridadHelper, null);
+    }
+
+    @Autowired
+    public ImplPagosServices(IDinamicoService service,
+                             ImplUtilsServices utils,
+                             ImplSaldoServices saldos,
+                             ImplFirmaServices firma,
+                             JdbcTemplate jdbcTemplate,
+                             ImplComicionesServices comiciones,
+                             SeguridadTransaccionalHelper seguridadHelper,
+                             @Autowired(required = false) MatrizAntifraudeService matrizAntifraudeService) {
         this.service = service;
         this.utils = utils;
         this.saldos = saldos;
@@ -79,6 +97,7 @@ public class ImplPagosServices {
         this.jdbcTemplate = jdbcTemplate;
         this.comiciones = comiciones;
         this.seguridadHelper = seguridadHelper;
+        this.matrizAntifraudeService = matrizAntifraudeService;
     }
 
     @Value("${url-pagos}")
@@ -127,7 +146,9 @@ public class ImplPagosServices {
             String tokenAutorizacion = json != null && json.hasNonNull("tokenAutorizacion")
                     ? json.get("tokenAutorizacion").asText()
                     : null;
-            seguridadHelper.exigirYConsumirAutorizacion(TipoTransaccionSeguridad.TRANSFERENCIA_SPEI, tokenAutorizacion);
+            if (tokenAutorizacion == null || tokenAutorizacion.trim().isEmpty()) {
+                throw new CodigoSeguridadException("Se requiere autorización con código de Google Authenticator.");
+            }
 
             if (json == null || !json.hasNonNull("pago") || !json.get("pago").isObject()) {
                 ObjectNode respuesta = mapper.createObjectNode();
@@ -136,10 +157,12 @@ public class ImplPagosServices {
                 return mapper.writeValueAsString(respuesta);
             }
 
+            ObjectNode pagoNode = (ObjectNode) json.get("pago");
+            ValidadorSpeiInput.validarYNormalizarOrden(pagoNode);
+
             String fechaOperacion = utils.obtenerFechaOperacion().get("fechaOperacion");
             String claveRastreo = (String) utils.generarUltimaClaveRastreo().get("nuevaClave");
 
-            ObjectNode pagoNode = (ObjectNode) json.get("pago");
             String numeroClienteReal = prospecto.getNumeroCliente().trim();
             String clabeReal = prospecto.getClabe().trim();
 
@@ -156,6 +179,26 @@ public class ImplPagosServices {
                 respuesta.put(KEY_CODIGO, "1");
                 respuesta.put(KEY_MENSAJE, "El monto de la transferencia debe ser mayor a cero.");
                 return mapper.writeValueAsString(respuesta);
+            }
+
+            String payloadCanonica = SeguridadTransaccionalHelper.construirPayloadSpeiIndividual(
+                    numeroClienteReal,
+                    pagoNode.path("cuentaBeneficiario").asText(""),
+                    montoPago,
+                    pagoNode.path("conceptoPago").asText("")
+            );
+            seguridadHelper.exigirAutorizacionVigente(
+                    TipoTransaccionSeguridad.TRANSFERENCIA_SPEI,
+                    tokenAutorizacion,
+                    payloadCanonica
+            );
+
+            if (matrizAntifraudeService != null) {
+                matrizAntifraudeService.validarOperacionIndividual(
+                        numeroClienteReal,
+                        pagoNode.path("cuentaBeneficiario").asText(""),
+                        montoPago
+                );
             }
 
             // Sobrescribir ordenante desde el usuario autenticado en el JWT (cierra suplantación de cuenta)
@@ -201,6 +244,12 @@ public class ImplPagosServices {
                 respuesta.put(KEY_MENSAJE, "Saldo insuficiente para esta operacion");
                 return mapper.writeValueAsString(respuesta);
             }
+
+            seguridadHelper.exigirYConsumirAutorizacion(
+                    TipoTransaccionSeguridad.TRANSFERENCIA_SPEI,
+                    tokenAutorizacion,
+                    payloadCanonica
+            );
 
             pagoNode.put("claveRastreo", claveRastreo);
             firma.normalizarPagoStp(pagoNode);
@@ -261,6 +310,14 @@ public class ImplPagosServices {
                 log.warn("[STP RECHAZO ORDEN INDIVIDUAL] stpId: {} | mensaje: {}", stpId, mensajeFinal);
                 log.error(">>> [STP ERROR DETECTADO] stpId: {} | Mensaje: {}", stpId, mensajeFinal);
                 return mapper.writeValueAsString(respuestaError);
+            }
+
+            if (matrizAntifraudeService != null) {
+                matrizAntifraudeService.registrarOperacionIndividualExitosa(
+                        numeroClienteReal,
+                        pagoNode.path("cuentaBeneficiario").asText(""),
+                        montoPago
+                );
             }
 
             pagoNode.put("fechaOperacion", fechaOperacion);
@@ -355,6 +412,26 @@ public class ImplPagosServices {
                 respuestaFinal.put(KEY_CODIGO, "0");
                 respuestaFinal.put(KEY_MENSAJE, responseMovimientos.get(KEY_MENSAJE).toString());
                 respuestaFinal.set("info", responseMapper.valueToTree(responseMovimientos.get("info")));
+
+                ObjectNode comprobanteNode = responseMapper.createObjectNode();
+                comprobanteNode.put("claveRastreo", claveRastreo);
+                comprobanteNode.put("fechaOperacion", fechaOperacion);
+                comprobanteNode.put("empresa", pagoNode.hasNonNull("empresa")
+                        && !pagoNode.get("empresa").asText("").trim().isEmpty()
+                        ? pagoNode.get("empresa").asText().trim()
+                        : "CAJA_RDAM");
+                comprobanteNode.put("monto", pagoNode.hasNonNull("monto") ? pagoNode.get("monto").asText("") : "");
+                comprobanteNode.put("nombreBeneficiario",
+                        pagoNode.hasNonNull("nombreBeneficiario") ? pagoNode.get("nombreBeneficiario").asText("") : "");
+                comprobanteNode.put("cuentaBeneficiario",
+                        pagoNode.hasNonNull("cuentaBeneficiario") ? pagoNode.get("cuentaBeneficiario").asText("") : "");
+                comprobanteNode.put("nombreOrdenante",
+                        pagoNode.hasNonNull("nombreOrdenante") ? pagoNode.get("nombreOrdenante").asText("") : "");
+                comprobanteNode.put("cuentaOrdenante",
+                        pagoNode.hasNonNull("cuentaOrdenante") ? pagoNode.get("cuentaOrdenante").asText("") : "");
+                comprobanteNode.put("conceptoPago",
+                        pagoNode.hasNonNull("conceptoPago") ? pagoNode.get("conceptoPago").asText("") : "");
+                respuestaFinal.set("comprobante", comprobanteNode);
             } else {
                 // Error
                 respuestaFinal.put(KEY_CODIGO, "1");

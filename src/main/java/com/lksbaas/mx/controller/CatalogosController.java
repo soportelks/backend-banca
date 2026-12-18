@@ -2,9 +2,10 @@ package com.lksbaas.mx.controller;
 
 import java.util.Map;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.CrossOrigin;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -13,13 +14,15 @@ import org.springframework.web.bind.annotation.RestController;
 
 import com.lksbaas.mx.model.Request;
 import com.lksbaas.mx.service.IDinamicoService;
+import com.lksbaas.mx.service.impl.CatalogoInstitucionesService;
 
 @RestController
-@CrossOrigin("*")
 @RequestMapping("/catalogo")
 public class CatalogosController {
 
+	private static final Logger log = LoggerFactory.getLogger(CatalogosController.class);
 	private static final String JSON_PROD_CONS = "application/json;charset=UTF-8";
+	private static final String MSG_ERROR_INTERNO = "Error interno al consultar información";
 
 	@Value("${zonaMexico}")
 	private String zonaMexico;
@@ -43,9 +46,14 @@ public class CatalogosController {
 
 	private final com.lksbaas.mx.service.impl.ImplUtilsServices utilsServices;
 
-	public CatalogosController(IDinamicoService serviceCatalogo, com.lksbaas.mx.service.impl.ImplUtilsServices utilsServices) {
+	private final CatalogoInstitucionesService catalogoInstitucionesService;
+
+	public CatalogosController(IDinamicoService serviceCatalogo,
+	                           com.lksbaas.mx.service.impl.ImplUtilsServices utilsServices,
+	                           CatalogoInstitucionesService catalogoInstitucionesService) {
 	    this.serviceCatalogo = serviceCatalogo;
 	    this.utilsServices = utilsServices;
+	    this.catalogoInstitucionesService = catalogoInstitucionesService;
 	}
 
 	@PostMapping(path = "/get-generales-categoria", consumes = JSON_PROD_CONS, produces = JSON_PROD_CONS)
@@ -66,7 +74,8 @@ public class CatalogosController {
 		try {
 			return ResponseEntity.ok(utilsServices.obtenerFechaOperacion());
 		} catch (Exception e) {
-			return ResponseEntity.internalServerError().body(Map.of("error", e.getMessage()));
+			log.error("Error al obtener fecha de operación: {}", e.getMessage(), e);
+			return ResponseEntity.internalServerError().body(Map.of("error", MSG_ERROR_INTERNO));
 		}
 	}
 
@@ -75,7 +84,24 @@ public class CatalogosController {
 		try {
 			return ResponseEntity.ok(utilsServices.generarUltimaClaveRastreo());
 		} catch (Exception e) {
-			return ResponseEntity.internalServerError().body(Map.of("error", e.getMessage()));
+			log.error("Error al generar clave de rastreo: {}", e.getMessage(), e);
+			return ResponseEntity.internalServerError().body(Map.of("error", MSG_ERROR_INTERNO));
+		}
+	}
+
+	@GetMapping("/instituciones")
+	public ResponseEntity<Map<String, Object>> getInstitucionesSpei() {
+		try {
+			return ResponseEntity.ok(Map.of(
+					"codigo", 0,
+					"info", catalogoInstitucionesService.listarInstituciones()
+			));
+		} catch (Exception e) {
+			log.error("Error al obtener catálogo de instituciones SPEI: {}", e.getMessage(), e);
+			return ResponseEntity.internalServerError().body(Map.of(
+					"codigo", 1,
+					"mensaje", MSG_ERROR_INTERNO
+			));
 		}
 	}
 

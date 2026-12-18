@@ -31,7 +31,7 @@ public class ImplUtilsServices {
         LocalDate fechaActual = fechaHoraActual.toLocalDate();
         LocalTime horaActual = fechaHoraActual.toLocalTime();
 
-        if (fechaActual.getDayOfWeek() == DayOfWeek.SATURDAY) {
+        if (fechaActual.getDayOfWeek().equals(DayOfWeek.SATURDAY) ) {
             fechaActual = fechaActual.plusDays(2);
         } else if (fechaActual.getDayOfWeek() == DayOfWeek.SUNDAY) {
             fechaActual = fechaActual.plusDays(1);

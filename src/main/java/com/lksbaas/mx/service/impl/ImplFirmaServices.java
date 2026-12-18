@@ -40,8 +40,7 @@ public class ImplFirmaServices {
             "conceptoPago",
             "referenciaNumerica",
             "institucionOperante",
-            CAMPO_TIPO_PAGO
-    );
+            CAMPO_TIPO_PAGO);
 
     @Value("${stp.emulacion.enabled:false}")
     private boolean stpEmulacionEnabled;
@@ -49,7 +48,8 @@ public class ImplFirmaServices {
     public String firmarDatos(String data) {
         if (stpEmulacionEnabled) {
             // En modo emulación / pruebas locales no se requiere el archivo prod_rdam.pem
-            return Base64.getEncoder().encodeToString(("MOCK_FIRMA_ELECTRONICA_STP_" + data.hashCode()).getBytes(StandardCharsets.UTF_8));
+            return Base64.getEncoder()
+                    .encodeToString(("MOCK_FIRMA_ELECTRONICA_STP_" + data.hashCode()).getBytes(StandardCharsets.UTF_8));
         }
         try {
             return getSign(data); // Usa tu lógica existente
@@ -107,8 +107,10 @@ public class ImplFirmaServices {
     }
 
     /**
-     * Normaliza el monto a 2 decimales y colapsa espacios múltiples en los campos de texto
-     * para asegurar coincidencia exacta entre el JSON enviado a STP y la cadena firmada.
+     * Normaliza el monto a 2 decimales y colapsa espacios múltiples en los campos
+     * de texto
+     * para asegurar coincidencia exacta entre el JSON enviado a STP y la cadena
+     * firmada.
      */
     public void normalizarPagoStp(ObjectNode pagoNode) {
         if (pagoNode == null) {
@@ -151,7 +153,8 @@ public class ImplFirmaServices {
     }
 
     /**
-     * Construye la cadena original requerida por STP aplicando formato monetario a 2 decimales
+     * Construye la cadena original requerida por STP aplicando formato monetario a
+     * 2 decimales
      * y normalización de espacios consistente con el payload enviado.
      */
     public String generarCadenaFirma(ObjectNode pagoNode) {
