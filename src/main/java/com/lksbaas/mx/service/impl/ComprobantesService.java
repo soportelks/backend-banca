@@ -1,19 +1,25 @@
 package com.lksbaas.mx.service.impl;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.lksbaas.mx.exception.CodigoSeguridadException;
 import com.lksbaas.mx.exception.ErrorOperacionException;
+import com.lksbaas.mx.model.Prospecto;
+import com.lksbaas.mx.service.security.IBitacoraCorreoService;
+import com.lksbaas.mx.service.security.IDominioCorreoService;
+import com.lksbaas.mx.service.security.SeguridadTransaccionalHelper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.*;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestTemplate;
 
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.lksbaas.mx.service.security.IBitacoraCorreoService;
-import com.lksbaas.mx.service.security.IDominioCorreoService;
-import org.springframework.security.core.Authentication;
-import org.springframework.security.core.context.SecurityContextHolder;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -22,9 +28,14 @@ public class ComprobantesService {
     private static final String KEY_EMPRESA = "empresa";
     private static final String KEY_CLAVE_RASTREO = "claveRastreo";
     private static final String KEY_FECHA_OPERACION = "fechaOperacion";
+    private static final String KEY_MENSAJE = "mensaje";
+    private static final String KEY_BYTES_COMPROBANTE = "bytesComprobante";
+    private static final String EMPRESA_DEFAULT = "CAJA_RDAM";
+    private static final String MSG_SIN_PERMISO = "No tienes permiso para descargar el comprobante de esta operación.";
+    private static final String MSG_NO_DISPONIBLE = "El comprobante PDF aún no está disponible para esta operación.";
 
     private static final Logger log = LoggerFactory.getLogger(ComprobantesService.class);
-
+    private static final ObjectMapper MAPPER = new ObjectMapper();
 
     @Value("${url-comprobante}")
     private String urlComprobante;
@@ -38,47 +49,120 @@ public class ComprobantesService {
 
     private final IDominioCorreoService dominioCorreoService;
 
+    private final JdbcTemplate jdbcTemplate;
+
+    private final SeguridadTransaccionalHelper seguridadHelper;
+
     public ComprobantesService(ImplFirmaServices firma,
                                IBitacoraCorreoService bitacoraCorreoService,
-                               IDominioCorreoService dominioCorreoService) {
+                               IDominioCorreoService dominioCorreoService,
+                               JdbcTemplate jdbcTemplate,
+                               SeguridadTransaccionalHelper seguridadHelper) {
         this.firma = firma;
         this.bitacoraCorreoService = bitacoraCorreoService;
         this.dominioCorreoService = dominioCorreoService;
+        this.jdbcTemplate = jdbcTemplate;
+        this.seguridadHelper = seguridadHelper;
     }
 
     @Value("${stp.emulacion.enabled:false}")
     private boolean stpEmulacionEnabled;
 
     public String comprobantePagoSTP(ObjectNode datos) {
+        if (datos == null || !datos.hasNonNull(KEY_CLAVE_RASTREO) || !datos.hasNonNull(KEY_FECHA_OPERACION)) {
+            return construirMensajeJson("Faltan datos obligatorios");
+        }
+
+        String claveRastreo = datos.get(KEY_CLAVE_RASTREO).asText("").trim();
+        String fechaTexto = datos.get(KEY_FECHA_OPERACION).asText("").trim();
+        if (claveRastreo.isEmpty() || fechaTexto.isEmpty()) {
+            return construirMensajeJson("Faltan datos obligatorios");
+        }
+
+        int fechaOperacion;
         try {
-            // Validar y extraer valores desde el ObjectNode
-            if (!datos.hasNonNull(KEY_EMPRESA) || !datos.hasNonNull(KEY_CLAVE_RASTREO)
-                    || !datos.hasNonNull(KEY_FECHA_OPERACION)) {
-                return "Faltan datos obligatorios";
-            }
+            fechaOperacion = Integer.parseInt(fechaTexto);
+        } catch (NumberFormatException e) {
+            return construirMensajeJson("La fecha de operación no es válida");
+        }
 
-            String empresa = datos.get(KEY_EMPRESA).asText();
-            String claveRastreo = datos.get(KEY_CLAVE_RASTREO).asText();
-            int fechaOperacion = datos.get(KEY_FECHA_OPERACION).asInt();
+        String empresa = datos.hasNonNull(KEY_EMPRESA) && !datos.get(KEY_EMPRESA).asText("").trim().isEmpty()
+                ? datos.get(KEY_EMPRESA).asText().trim()
+                : EMPRESA_DEFAULT;
 
-            // Construir cadena a firmar
+        Prospecto prospecto = seguridadHelper.obtenerProspectoAutenticado();
+        if (prospecto == null || prospecto.getClabe() == null || prospecto.getClabe().isBlank()) {
+            throw new CodigoSeguridadException(MSG_SIN_PERMISO);
+        }
+        String clabeAutenticada = prospecto.getClabe().trim();
+
+        String sql = """
+                SELECT COUNT(1)
+                FROM spei.orden
+                WHERE TRIM(claverastreo) = ?
+                  AND fechaoperacion = ?
+                  AND (TRIM(cuentaordenante) = ? OR TRIM(cuentabeneficiario) = ?)
+                """;
+        Integer registros = jdbcTemplate.queryForObject(
+                sql,
+                Integer.class,
+                claveRastreo,
+                fechaOperacion,
+                clabeAutenticada,
+                clabeAutenticada);
+        if (registros == null || registros <= 0) {
+            throw new CodigoSeguridadException(MSG_SIN_PERMISO);
+        }
+
+        try {
             String cadena = "||" + empresa + "|" + claveRastreo + "||" + fechaOperacion + "||";
-
-            // Firmar la cadena
             String firmaDigital = firma.firmarDatos(cadena);
 
-            // Armar JSON con firma incluida
             ObjectNode json = JsonNodeFactory.instance.objectNode();
             json.put(KEY_EMPRESA, empresa);
             json.put(KEY_CLAVE_RASTREO, claveRastreo);
             json.put(KEY_FECHA_OPERACION, fechaOperacion);
             json.put("firma", firmaDigital);
 
-            // Enviar al servicio de comprobantes
-            return obtenerComprobantePago(json);
-
+            String respuestaStp = obtenerComprobantePago(json);
+            return sanitizarRespuestaComprobante(respuestaStp);
+        } catch (CodigoSeguridadException e) {
+            throw e;
         } catch (Exception e) {
-            return "Error al procesar comprobante: " + e.getMessage();
+            log.error("Error al procesar comprobante SPEI: {}", e.getMessage());
+            return construirMensajeJson(MSG_NO_DISPONIBLE);
+        }
+    }
+
+    private String sanitizarRespuestaComprobante(String respuestaRaw) {
+        if (respuestaRaw != null && !respuestaRaw.isBlank()) {
+            try {
+                JsonNode node = MAPPER.readTree(respuestaRaw);
+                if (node != null && node.isObject()) {
+                    if (node.hasNonNull(KEY_BYTES_COMPROBANTE)
+                            && !node.get(KEY_BYTES_COMPROBANTE).asText("").trim().isEmpty()) {
+                        ObjectNode out = MAPPER.createObjectNode();
+                        out.put(KEY_BYTES_COMPROBANTE, node.get(KEY_BYTES_COMPROBANTE).asText());
+                        return MAPPER.writeValueAsString(out);
+                    }
+                    if (node.hasNonNull(KEY_MENSAJE) && !node.get(KEY_MENSAJE).asText("").trim().isEmpty()) {
+                        return construirMensajeJson(node.get(KEY_MENSAJE).asText().trim());
+                    }
+                }
+            } catch (Exception ignored) {
+                // La respuesta no es JSON estructurado; se devuelve mensaje genérico seguro.
+            }
+        }
+        return construirMensajeJson(MSG_NO_DISPONIBLE);
+    }
+
+    private String construirMensajeJson(String mensaje) {
+        try {
+            ObjectNode out = MAPPER.createObjectNode();
+            out.put(KEY_MENSAJE, mensaje);
+            return MAPPER.writeValueAsString(out);
+        } catch (Exception e) {
+            return "{\"mensaje\":\"El comprobante PDF aún no está disponible para esta operación.\"}";
         }
     }
 

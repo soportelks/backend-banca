@@ -133,7 +133,11 @@ class ImplPagosServicesTest {
         String respJson = spyPagos.registrarSPEI(root);
         JsonNode resp = mapper.readTree(respJson);
 
-        verify(seguridadHelper).exigirYConsumirAutorizacion(TipoTransaccionSeguridad.TRANSFERENCIA_SPEI, "tok-valido-1");
+        String expectedPayload = "SPEI|1001|012028015499143465|6136.80|pago";
+        verify(seguridadHelper).exigirAutorizacionVigente(
+                TipoTransaccionSeguridad.TRANSFERENCIA_SPEI, "tok-valido-1", expectedPayload);
+        verify(seguridadHelper).exigirYConsumirAutorizacion(
+                TipoTransaccionSeguridad.TRANSFERENCIA_SPEI, "tok-valido-1", expectedPayload);
         assertEquals("646180606500000424", pago.get("cuentaOrdenante").asText());
         assertEquals("6136.80", pago.get("monto").asText());
         assertEquals("APC ASESORIA INTEGRAL CONTABLE - FISCAL", pago.get("nombreOrdenante").asText());
@@ -145,19 +149,36 @@ class ImplPagosServicesTest {
     }
 
     @Test
-    @DisplayName("registrarSPEI rechaza operacion sin tokenAutorizacion valido antes de consultar saldo o enviar a STP")
+    @DisplayName("registrarSPEI rechaza operacion sin tokenAutorizacion o payload alterado antes de consultar saldo o enviar a STP")
     void testRegistrarSPEI_SinTokenAutorizacion() {
         Prospecto autenticado = new Prospecto();
         autenticado.setNumeroCliente("1001");
         autenticado.setClabe("646180606500000424");
         when(seguridadHelper.obtenerProspectoAutenticado()).thenReturn(autenticado);
-        doThrow(new CodigoSeguridadException("Se requiere autorización por código de seguridad"))
-                .when(seguridadHelper).exigirYConsumirAutorizacion(eq(TipoTransaccionSeguridad.TRANSFERENCIA_SPEI), any());
 
-        ObjectNode root = mapper.createObjectNode();
-        root.putObject("pago").put("monto", "10.00");
+        ObjectNode sinToken = mapper.createObjectNode();
+        sinToken.putObject("pago").put("monto", "10.00");
+        assertThrows(CodigoSeguridadException.class, () -> pagosServices.registrarSPEI(sinToken));
 
-        assertThrows(CodigoSeguridadException.class, () -> pagosServices.registrarSPEI(root));
+        when(utils.obtenerFechaOperacion()).thenReturn(Map.of("fechaOperacion", "20261113"));
+        when(utils.generarUltimaClaveRastreo()).thenReturn(Map.of("nuevaClave", "646RDAMB2026111300000127"));
+        doThrow(new CodigoSeguridadException("Autorización por código de seguridad inválida, expirada o ya utilizada."))
+                .when(seguridadHelper).exigirAutorizacionVigente(
+                        eq(TipoTransaccionSeguridad.TRANSFERENCIA_SPEI), eq("tok-alterado"), any());
+
+        ObjectNode pagoAlterado = mapper.createObjectNode();
+        pagoAlterado.put("conceptoPago", "pago");
+        pagoAlterado.put("cuentaBeneficiario", "012028015499143465");
+        pagoAlterado.put("institucionContraparte", "40012");
+        pagoAlterado.put("monto", "10.00");
+        pagoAlterado.put("nombreBeneficiario", "Edgar Falcon");
+        pagoAlterado.put("referenciaNumerica", "1451166");
+
+        ObjectNode conTokenAlterado = mapper.createObjectNode();
+        conTokenAlterado.put("tokenAutorizacion", "tok-alterado");
+        conTokenAlterado.set("pago", pagoAlterado);
+
+        assertThrows(CodigoSeguridadException.class, () -> pagosServices.registrarSPEI(conTokenAlterado));
         verify(saldos, Mockito.never()).validarSaldoCliente(any(), any(), anyInt());
     }
 }

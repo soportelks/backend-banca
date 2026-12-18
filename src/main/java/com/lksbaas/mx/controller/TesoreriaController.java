@@ -10,6 +10,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.lksbaas.mx.exception.CodigoSeguridadException;
+import com.lksbaas.mx.model.Prospecto;
 import com.lksbaas.mx.model.Request;
 import com.lksbaas.mx.model.RequestParam;
 import com.lksbaas.mx.service.IDinamicoService;
@@ -20,6 +21,7 @@ import com.lksbaas.mx.service.impl.ImplSaldoServices;
 import com.lksbaas.mx.service.impl.ImplTraspasosServices;
 import com.lksbaas.mx.service.impl.ImplComicionesServices;
 import com.lksbaas.mx.service.security.SeguridadTransaccionalHelper;
+import com.lksbaas.mx.service.security.TesoreriaResponseSanitizer;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -33,7 +35,9 @@ import java.util.Map;
 @RestController
 @RequestMapping("/tesoreria")
 public class TesoreriaController {
+	private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(TesoreriaController.class);
 	private static final String TXT_STATUS_500 = "\", \"status\": 500}";
+	private static final String MSG_ERROR_INTERNO_GENERICO = "Ocurrió un error interno al procesar la operación";
 
 
 	private final ImplPagosServices pagosServices;
@@ -124,7 +128,8 @@ public class TesoreriaController {
 	@PostMapping(path = "/get-mov-historico-cliente", consumes = JSON_PROD_CONS, produces = JSON_PROD_CONS)
 	public String spsMovHistoricoCliente(@RequestBody Request request) {
 		validarAccesoCliente(request);
-		return service.execQueryDinamico(request, queryMovHistoricoCliente);
+		String respuesta = service.execQueryDinamico(request, queryMovHistoricoCliente);
+		return TesoreriaResponseSanitizer.sanitizarMovimientosHistoricos(respuesta);
 	}
 
 	@PostMapping(path = "/get-saldo-ahorro", consumes = JSON_PROD_CONS, produces = JSON_PROD_CONS)
@@ -168,10 +173,14 @@ public class TesoreriaController {
 
 	@PostMapping(path = "/get-info-movimiento", consumes = JSON_PROD_CONS, produces = JSON_PROD_CONS)
 	public String spsMovimientoComprobante(@RequestBody RequestParam request) {
+		Prospecto prospecto = seguridadHelper.obtenerProspectoAutenticado();
 		if (request != null && request.getDatos() != null) {
 			validarAccesoDatos(request.getDatos());
 		}
-		return service.execQueryDinamico1Param(request, querySPSMovivientoComprobante);
+		String respuesta = service.execQueryDinamico1Param(request, querySPSMovivientoComprobante);
+		return TesoreriaResponseSanitizer.sanitizarYValidarInfoMovimiento(
+				respuesta,
+				prospecto != null ? prospecto.getClabe() : null);
 	}
 
 	@PostMapping(path = "/get-clave-cliente", consumes = JSON_PROD_CONS, produces = JSON_PROD_CONS)
@@ -194,9 +203,14 @@ public class TesoreriaController {
 			return ResponseEntity.status(HttpStatus.FORBIDDEN)
 					.contentType(MediaType.APPLICATION_JSON)
 					.body("{\"codigo\": \"1\", \"mensaje\": \"" + escaparJson(e.getMessage()) + "\"}");
+		} catch (IllegalArgumentException e) {
+			return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+					.contentType(MediaType.APPLICATION_JSON)
+					.body("{\"codigo\": \"1\", \"mensaje\": \"" + escaparJson(e.getMessage()) + "\"}");
 		} catch (Exception e) {
+			log.error("Error en registrar-spei: {}", e.getMessage(), e);
 			return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-					.body("{\"mensaje\": \"Error al validar la orden: " + escaparJson(e.getMessage()) + TXT_STATUS_500);
+					.body("{\"mensaje\": \"" + MSG_ERROR_INTERNO_GENERICO + TXT_STATUS_500);
 		}
 	}
 
@@ -211,11 +225,15 @@ public class TesoreriaController {
 			return ResponseEntity.status(HttpStatus.FORBIDDEN)
 					.contentType(MediaType.APPLICATION_JSON)
 					.body("{\"codigo\": \"1\", \"mensaje\": \"" + escaparJson(e.getMessage()) + "\"}");
+		} catch (IllegalArgumentException e) {
+			return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+					.contentType(MediaType.APPLICATION_JSON)
+					.body("{\"codigo\": \"1\", \"mensaje\": \"" + escaparJson(e.getMessage()) + "\"}");
 		} catch (Exception e) {
-			org.slf4j.LoggerFactory.getLogger(TesoreriaController.class).error("Error en registrar-spei-masivos: {}", e.getMessage(), e);
+			log.error("Error en registrar-spei-masivos: {}", e.getMessage(), e);
 			return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
 					.contentType(MediaType.APPLICATION_JSON)
-					.body("{\"codigo\": \"1\", \"mensaje\": \"Error al validar la orden: " + escaparJson(e.getMessage()) + TXT_STATUS_500);
+					.body("{\"codigo\": \"1\", \"mensaje\": \"" + MSG_ERROR_INTERNO_GENERICO + TXT_STATUS_500);
 		}
 	}
 
@@ -231,22 +249,29 @@ public class TesoreriaController {
 					.contentType(MediaType.APPLICATION_JSON)
 					.body("{\"bloqueado\": false, \"mensaje\": \"" + escaparJson(e.getMessage()) + "\"}");
 		} catch (Exception e) {
-			org.slf4j.LoggerFactory.getLogger(TesoreriaController.class).error("Error en consultar-cooldown-dispersion: {}", e.getMessage(), e);
+			log.error("Error en consultar-cooldown-dispersion: {}", e.getMessage(), e);
 			return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
 					.contentType(MediaType.APPLICATION_JSON)
-					.body("{\"bloqueado\": false, \"mensaje\": \"Error al consultar cooldown: " + escaparJson(e.getMessage()) + "\"}");
+					.body("{\"bloqueado\": false, \"mensaje\": \"" + MSG_ERROR_INTERNO_GENERICO + "\"}");
 		}
 	}
 
-	@PostMapping("/comprobante-pagos")
+	@PostMapping(value = "/comprobante-pagos", produces = MediaType.APPLICATION_JSON_VALUE)
 	public ResponseEntity<String> comprobantePago(@RequestBody ObjectNode json) {
 		try {
 			String respuesta = comprobantesService.comprobantePagoSTP(json);
-			return ResponseEntity.ok(respuesta);
+			return ResponseEntity.ok()
+					.contentType(MediaType.APPLICATION_JSON)
+					.body(respuesta);
+		} catch (CodigoSeguridadException e) {
+			return ResponseEntity.status(HttpStatus.FORBIDDEN)
+					.contentType(MediaType.APPLICATION_JSON)
+					.body("{\"codigo\": \"1\", \"mensaje\": \"" + escaparJson(e.getMessage()) + "\"}");
 		} catch (Exception e) {
+			log.error("Error en comprobante-pagos: {}", e.getMessage(), e);
 			return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-					.body("{\"mensaje\": \"Error al obtener el comprobante: " + e.getMessage()
-							+ TXT_STATUS_500);
+					.contentType(MediaType.APPLICATION_JSON)
+					.body("{\"codigo\": \"1\", \"mensaje\": \"" + MSG_ERROR_INTERNO_GENERICO + "\"}");
 		}
 	}
 
@@ -259,8 +284,9 @@ public class TesoreriaController {
 			return ResponseEntity.status(HttpStatus.FORBIDDEN).body(
 					Map.of("mensaje", e.getMessage()));
 		} catch (Exception e) {
+			log.error("Error en enviar-email: {}", e.getMessage(), e);
 			Map<String, String> errorResponse = Map.of(
-					"mensaje", "Error al obtener el comprobante: " + e.getMessage());
+					"mensaje", MSG_ERROR_INTERNO_GENERICO);
 			return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(errorResponse);
 		}
 	}
@@ -273,13 +299,14 @@ public class TesoreriaController {
 			if (resultado.containsKey("error")) {
 				return ResponseEntity.badRequest().body(resultado);
 			}
-			return ResponseEntity.ok(resultado);
+			return ResponseEntity.ok(TesoreriaResponseSanitizer.sanitizarComisionesCliente(resultado));
 		} catch (CodigoSeguridadException e) {
 			return ResponseEntity.status(HttpStatus.FORBIDDEN).body(
 					Map.of("codigo", 1, "error", e.getMessage(), "mensaje", e.getMessage()));
 		} catch (Exception e) {
+			log.error("Error en enviar-movimientos-traspaso: {}", e.getMessage(), e);
 			return ResponseEntity.internalServerError().body(
-					Map.of("codigo", 1, "error", "Error interno: " + e.getMessage()));
+					Map.of("codigo", 1, "error", MSG_ERROR_INTERNO_GENERICO));
 		}
 	}
 
@@ -312,7 +339,7 @@ public class TesoreriaController {
 			return ResponseEntity.status(HttpStatus.NOT_FOUND).body(resultado);
 		}
 
-		return ResponseEntity.ok(resultado);
+		return ResponseEntity.ok(TesoreriaResponseSanitizer.sanitizarComisionesCliente(resultado));
 	}
 
 	private void validarAccesoCliente(Request request) {
