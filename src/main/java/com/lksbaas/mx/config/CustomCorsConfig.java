@@ -21,6 +21,8 @@ public class CustomCorsConfig implements WebMvcConfigurer {
                         "http://127.0.0.1:5173",
                         "http://localhost:4200",
                         "http://127.0.0.1:4200",
+                        "https://multiplicando.lksbaas.com",
+                        "http://multiplicando.lksbaas.com",
                         "https://lksbaas.com.mx",
                         "http://lksbaas.com.mx:9081",
                         "https://lksbaas.com.mx:9081");
@@ -54,7 +56,7 @@ public class CustomCorsConfig implements WebMvcConfigurer {
 
         @Autowired
         public CustomCorsConfig(
-                        @Value("${cors.allowed-origins:http://localhost:5173,http://127.0.0.1:5173,http://localhost:4200,http://127.0.0.1:4200,https://lksbaas.com.mx,http://lksbaas.com.mx:9081,https://lksbaas.com.mx:9081}") String allowedOriginsCsv) {
+                        @Value("${cors.allowed-origins:http://localhost:5173,http://127.0.0.1:5173,http://localhost:4200,http://127.0.0.1:4200,https://multiplicando.lksbaas.com,http://multiplicando.lksbaas.com,https://lksbaas.com.mx,http://lksbaas.com.mx:9081,https://lksbaas.com.mx:9081}") String allowedOriginsCsv) {
                 if (allowedOriginsCsv == null || allowedOriginsCsv.isBlank()) {
                         this.allowedOrigins = DEFAULT_ALLOWED_ORIGINS;
                 } else {

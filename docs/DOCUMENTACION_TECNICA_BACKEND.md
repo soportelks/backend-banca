@@ -84,16 +84,27 @@ Definido en `src/main/resources/db/schema-v2-seguridad-mfa.sql` e inicializado a
 | `SECURITY_MFA_AES_KEY` | Llave AES-256-GCM para cifrado de secretos TOTP. |
 | `SECURITY_COOKIE_NAME` / `SECURE` / `SAME_SITE` / `PATH` | Cookie `rdam_rt` (`HttpOnly`, `SameSite=Strict`, `SECURE=true` en producción HTTPS). |
 | `STP_EMULACION_ENABLED` | `false` en producción con `prod_rdam.pem` montado `:ro`. |
-| `CORS_ALLOWED_ORIGINS` | Lista blanca estricta de orígenes web permitidos. |
+| `CORS_ALLOWED_ORIGINS` | Lista blanca estricta de orígenes web permitidos (incluye `https://multiplicando.lksbaas.com` y `http://multiplicando.lksbaas.com` por defecto). |
 
 - **Contenedor (`Dockerfile`):** multi-stage (`maven:3.9-eclipse-temurin-17` -> `amazoncorretto:17-alpine3.21`), usuario **`10001:10001`**, `EXPOSE 9080`, `HEALTHCHECK` en `/api/v2/health`.
+- **Despliegue standalone (`multiplicando.lksbaas.com`):** publicado únicamente en loopback `127.0.0.1:9084:9080` y conectado al frontend (`rdam-frontend`, puerto `9083:8080`) mediante la red Docker `rdam-net`.
 
 ```bash
 # Suite de pruebas unitarias e integración H2 (132 pruebas)
 mvn test
 
-# Empaquetado y auditoría secuencial Trivy
+# Red compartida y empaquetado standalone
+docker network create rdam-net
 docker build -t rdam/ms-onboarding:v2 .
+
+# Ejecución standalone en 127.0.0.1:9084 -> 9080 interno
+docker run -d --name rdam-backend --network rdam-net --restart unless-stopped \
+  -p 127.0.0.1:9084:9080 \
+  -e CORS_ALLOWED_ORIGINS="https://multiplicando.lksbaas.com,http://multiplicando.lksbaas.com" \
+  -e SECURITY_COOKIE_SECURE="true" \
+  rdam/ms-onboarding:v2
+
+# Auditoría secuencial Trivy
 trivy config --severity MEDIUM,HIGH,CRITICAL .
 trivy image -q --scanners vuln,secret,misconfig --severity HIGH,CRITICAL rdam/ms-onboarding:v2
 ```
