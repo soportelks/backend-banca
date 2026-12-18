@@ -83,21 +83,38 @@ class ImplPagosMasivosServicesTest {
     }
 
     @Test
-    @DisplayName("registrarSPEI masivo exige tokenAutorizacion DISPERSION_MASIVA")
+    @DisplayName("registrarSPEI masivo exige tokenAutorizacion DISPERSION_MASIVA y payloadCanonica exacto")
     void testRegistrarSpeiMasivo_ExigeToken() {
         Prospecto p = new Prospecto();
         p.setNumeroCliente("1001");
         p.setClabe("646180606500000424");
 
         when(seguridadHelper.obtenerProspectoAutenticado()).thenReturn(p);
-        doThrow(new CodigoSeguridadException("Se requiere autorización"))
-                .when(seguridadHelper).exigirAutorizacionVigente(eq(TipoTransaccionSeguridad.DISPERSION_MASIVA), any());
 
-        ObjectNode root = mapper.createObjectNode();
-        ArrayNode pagos = root.putArray("pago");
-        pagos.addObject().put("monto", "50.00");
+        ObjectNode sinToken = mapper.createObjectNode();
+        ArrayNode pagosSinToken = sinToken.putArray("pago");
+        pagosSinToken.addObject().put("monto", "50.00");
+        assertThrows(CodigoSeguridadException.class, () -> pagosMasivosServices.registrarSPEI(sinToken));
 
-        assertThrows(CodigoSeguridadException.class, () -> pagosMasivosServices.registrarSPEI(root));
+        when(seguridadHelper.resolverTipoCuenta("646180606500000424")).thenReturn("40");
+        when(seguridadHelper.resolverNombreOrdenante(p)).thenReturn("EMPRESA TEST");
+        when(utils.obtenerFechaOperacion()).thenReturn(Map.of("fechaOperacion", "20261218"));
+        String expectedPayload = "DISPERSION_MASIVA|1001|1|50.00|012028015499143465:50.00";
+        doThrow(new CodigoSeguridadException("Autorización por código de seguridad inválida"))
+                .when(seguridadHelper).exigirAutorizacionVigente(
+                        eq(TipoTransaccionSeguridad.DISPERSION_MASIVA), eq("tok-alterado"), eq(expectedPayload));
+
+        ObjectNode conToken = mapper.createObjectNode();
+        conToken.put("tokenAutorizacion", "tok-alterado");
+        ObjectNode item = conToken.putArray("pago").addObject();
+        item.put("cuentaBeneficiario", "012028015499143465");
+        item.put("institucionContraparte", "40012");
+        item.put("nombreBeneficiario", "BENEFICIARIO UNO");
+        item.put("conceptoPago", "NOMINA");
+        item.put("referenciaNumerica", "123456");
+        item.put("monto", "50.00");
+
+        assertThrows(CodigoSeguridadException.class, () -> pagosMasivosServices.registrarSPEI(conToken));
     }
 
     @Test
@@ -111,5 +128,31 @@ class ImplPagosMasivosServicesTest {
         String resp = pagosMasivosServices.consultarCooldown(mapper.createObjectNode());
         assertNotNull(resp);
         assertTrue(mapper.readTree(resp).has("bloqueado"));
+    }
+
+    @Test
+    @DisplayName("registrarSPEI masivo rechaza lotes que superan 250 ordenes")
+    void testRegistrarSpeiMasivo_RechazaMasDe250Ordenes() {
+        Prospecto p = new Prospecto();
+        p.setNumeroCliente("1001");
+        p.setClabe("646180606500000424");
+
+        when(seguridadHelper.obtenerProspectoAutenticado()).thenReturn(p);
+        when(seguridadHelper.resolverTipoCuenta("646180606500000424")).thenReturn("40");
+        when(seguridadHelper.resolverNombreOrdenante(p)).thenReturn("EMPRESA TEST");
+        when(utils.obtenerFechaOperacion()).thenReturn(Map.of("fechaOperacion", "20261218"));
+
+        ObjectNode root = mapper.createObjectNode();
+        root.put("tokenAutorizacion", "token-valido");
+        ArrayNode pagos = root.putArray("pago");
+        for (int i = 0; i < 251; i++) {
+            pagos.addObject().put("monto", "10.00");
+        }
+
+        IllegalArgumentException ex = assertThrows(
+                IllegalArgumentException.class,
+                () -> pagosMasivosServices.registrarSPEI(root)
+        );
+        assertTrue(ex.getMessage().contains("250"));
     }
 }

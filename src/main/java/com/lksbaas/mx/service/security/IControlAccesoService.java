@@ -31,4 +31,8 @@ public interface IControlAccesoService {
                                String userAgent);
 
     int getMaxIntentosPermitidos();
+
+    default int getUmbralAlertaIntentos() {
+        return 5;
+    }
 }

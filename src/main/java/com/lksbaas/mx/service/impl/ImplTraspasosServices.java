@@ -1,5 +1,6 @@
 package com.lksbaas.mx.service.impl;
 
+import com.lksbaas.mx.exception.CodigoSeguridadException;
 import com.lksbaas.mx.exception.ErrorOperacionException;
 import com.lksbaas.mx.model.Prospecto;
 import com.lksbaas.mx.model.security.TipoTransaccionSeguridad;
@@ -69,7 +70,9 @@ public class ImplTraspasosServices {
         String tokenAutorizacion = request.get("tokenAutorizacion") != null
                 ? request.get("tokenAutorizacion").toString()
                 : null;
-        seguridadHelper.exigirYConsumirAutorizacion(TipoTransaccionSeguridad.TRASPASO, tokenAutorizacion);
+        if (tokenAutorizacion == null || tokenAutorizacion.trim().isEmpty()) {
+            throw new CodigoSeguridadException("Se requiere autorización con código de Google Authenticator.");
+        }
 
         BigDecimal monto = parsearMontoValido(request.get("monto"));
         if (monto == null || monto.compareTo(BigDecimal.ZERO) <= 0) {
@@ -94,6 +97,10 @@ public class ImplTraspasosServices {
         if (cveClienteOrigen.equals(cveClienteDestino) && tipoCuentaOrigen.equals(tipoCuentaDestino)) {
             return Map.of(KEY_CODIGO, 1, KEY_ERROR, "La cuenta origen y destino no pueden ser iguales.");
         }
+
+        String payloadCanonica = SeguridadTransaccionalHelper.construirPayloadTraspaso(
+                cveClienteOrigen, tipoCuentaOrigen, cveClienteDestino, tipoCuentaDestino, monto);
+        seguridadHelper.exigirYConsumirAutorizacion(TipoTransaccionSeguridad.TRASPASO, tokenAutorizacion, payloadCanonica);
 
         int accionSaldo = "0003".equals(tipoCuentaOrigen) ? 3 : 1;
         if (!saldos.validarSaldoCliente(cveClienteOrigen, monto, accionSaldo)) {

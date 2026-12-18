@@ -47,16 +47,25 @@ class ImplTraspasosServicesTest {
     }
 
     @Test
-    @DisplayName("procesarMovimientoTraspaso exige tokenAutorizacion TRASPASO antes de validar saldo o mover dinero")
+    @DisplayName("procesarMovimientoTraspaso exige tokenAutorizacion TRASPASO ligado a payloadCanonica antes de validar saldo o mover dinero")
     void testTraspaso_SinToken() {
         Prospecto p = new Prospecto();
         p.setNumeroCliente("1001");
         when(seguridadHelper.obtenerProspectoAutenticado()).thenReturn(p);
-        doThrow(new CodigoSeguridadException("Se requiere OTP"))
-                .when(seguridadHelper).exigirYConsumirAutorizacion(TipoTransaccionSeguridad.TRASPASO, null);
 
-        Map<String, Object> req = Map.of("tipoCuentaOrigen", "0002", "tipoCuentaDestino", "0001", "monto", 100);
-        assertThrows(CodigoSeguridadException.class, () -> traspasosServices.procesarMovimientoTraspaso(req));
+        Map<String, Object> reqSinToken = Map.of("tipoCuentaOrigen", "0002", "tipoCuentaDestino", "0001", "monto", 100);
+        assertThrows(CodigoSeguridadException.class, () -> traspasosServices.procesarMovimientoTraspaso(reqSinToken));
+
+        doThrow(new CodigoSeguridadException("Autorización inválida"))
+                .when(seguridadHelper).exigirYConsumirAutorizacion(
+                        TipoTransaccionSeguridad.TRASPASO, "tok-mal", "TRASPASO|1001|0002|1001|0001|100.00");
+        Map<String, Object> reqAlterado = Map.of(
+                "tokenAutorizacion", "tok-mal",
+                "tipoCuentaOrigen", "0002",
+                "tipoCuentaDestino", "0001",
+                "monto", 100
+        );
+        assertThrows(CodigoSeguridadException.class, () -> traspasosServices.procesarMovimientoTraspaso(reqAlterado));
         verifyNoInteractions(saldos, jdbcTemplate);
     }
 
@@ -101,7 +110,8 @@ class ImplTraspasosServicesTest {
 
         Map<String, Object> resp = traspasosServices.procesarMovimientoTraspaso(req);
         assertEquals(0, resp.get("codigo"));
-        verify(seguridadHelper).exigirYConsumirAutorizacion(TipoTransaccionSeguridad.TRASPASO, "tok-ok");
+        verify(seguridadHelper).exigirYConsumirAutorizacion(
+                TipoTransaccionSeguridad.TRASPASO, "tok-ok", "TRASPASO|1001|0002|2002|0002|150.00");
         verify(jdbcTemplate, times(2)).execute(any(ConnectionCallback.class));
     }
 
