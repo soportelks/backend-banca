@@ -28,6 +28,7 @@ class CorsConfigTest {
         assertNotNull(config.getAllowCredentials());
         assertTrue(config.getAllowCredentials());
         assertTrue(config.getAllowedOrigins().contains("http://localhost:4200"));
+        assertTrue(config.getAllowedOrigins().contains("https://multiplicando.lksbaas.com"));
         assertTrue(config.getAllowedOrigins().contains("https://lksbaas.com.mx"));
         assertTrue(config.getAllowedMethods().contains("POST"));
         assertTrue(config.getAllowedMethods().contains("GET"));
