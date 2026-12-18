@@ -1,0 +1,16 @@
+target/
+.git/
+.gitignore
+.idea/
+.classpath
+.project
+.settings/
+.DS_Store
+*.log
+*.xlsx
+docs/
+Dockerfile
+.dockerignore
+.env*
+*.pem
+mvnw.cmd
