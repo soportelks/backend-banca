@@ -33,7 +33,7 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import java.util.Map;
 
 @RestController
-@RequestMapping("/tesoreria")
+@RequestMapping({"/tesoreria", "/api/tesoreria"})
 public class TesoreriaController {
 	private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(TesoreriaController.class);
 	private static final String TXT_STATUS_500 = "\", \"status\": 500}";
