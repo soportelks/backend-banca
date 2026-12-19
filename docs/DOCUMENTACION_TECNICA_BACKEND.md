@@ -12,8 +12,8 @@ El microservicio `ms-onboarding` provee la API REST de autenticación v2, autori
   - `com.lksbaas.mx.v2.api.controller.AuthV2Controller` (`/api/v2/auth/**`)
   - `com.lksbaas.mx.v2.api.controller.MfaOperacionesV2Controller` (`/api/v2/mfa/**`)
   - `com.lksbaas.mx.v2.api.controller.HealthV2Controller` (`/api/v2/health`)
-  - `com.lksbaas.mx.controller.TesoreriaController` (`/tesoreria/**`)
-  - `com.lksbaas.mx.controller.CatalogosController` (`/catalogo/**`)
+  - `com.lksbaas.mx.controller.TesoreriaController` (`/tesoreria/**`, `/api/tesoreria/**`)
+  - `com.lksbaas.mx.controller.CatalogosController` (`/catalogo/**`, `/api/catalogo/**`)
 - **Endpoints legacy retirados:** Se eliminaron `AuthController`, `OtpController`, `ClientesController`, `CodigoSeguridadController` (`/seguridad/codigo/*`) y `TransaccionesController` (`/transaccion/inversion`). `ICodigoSeguridadService` / `ImplCodigoSeguridadService` permanecen únicamente para uso interno del enrolamiento MFA por correo.
 
 ---

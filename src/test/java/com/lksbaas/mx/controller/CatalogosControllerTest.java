@@ -58,6 +58,9 @@ class CatalogosControllerTest {
         mockMvc.perform(get("/catalogo/fecha-operacion"))
                 .andExpect(status().isOk());
 
+        mockMvc.perform(get("/api/catalogo/fecha-operacion"))
+                .andExpect(status().isOk());
+
         when(utilsServices.obtenerFechaOperacion()).thenThrow(new RuntimeException("Error"));
         mockMvc.perform(get("/catalogo/fecha-operacion"))
                 .andExpect(status().isInternalServerError());

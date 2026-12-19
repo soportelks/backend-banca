@@ -81,6 +81,12 @@ class TesoreriaControllerTest {
                         .content(mapper.writeValueAsString(req)))
                 .andExpect(status().isOk())
                 .andExpect(content().string("{\"resultado\":\"ok\"}"));
+
+        mockMvc.perform(post("/api/tesoreria/get-mov-historico-cliente")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(req)))
+                .andExpect(status().isOk())
+                .andExpect(content().string("{\"resultado\":\"ok\"}"));
     }
 
     @Test

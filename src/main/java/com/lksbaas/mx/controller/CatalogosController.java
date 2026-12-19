@@ -17,7 +17,7 @@ import com.lksbaas.mx.service.IDinamicoService;
 import com.lksbaas.mx.service.impl.CatalogoInstitucionesService;
 
 @RestController
-@RequestMapping("/catalogo")
+@RequestMapping({"/catalogo", "/api/catalogo"})
 public class CatalogosController {
 
 	private static final Logger log = LoggerFactory.getLogger(CatalogosController.class);
