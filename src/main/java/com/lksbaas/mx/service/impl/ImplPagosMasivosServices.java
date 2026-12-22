@@ -413,6 +413,7 @@ public class ImplPagosMasivosServices {
                 if (cuentaOrdenante.startsWith("646")) {
                     pagoNode.put("institucionOperante", "90646");
                 }
+                asignarDefaultsStp(pagoNode);
 
                 String claveRastreoPago = (String) utils.generarUltimaClaveRastreo().get("nuevaClave");
                 pagoNode.put("claveRastreo", claveRastreoPago);
@@ -971,6 +972,22 @@ public class ImplPagosMasivosServices {
         }
 
         return respuestas;
+    }
+
+    private static void asignarDefaultsStp(ObjectNode node) {
+        asignarSiVacio(node, "rfcCurpOrdenante", "ND");
+        asignarSiVacio(node, "rfcCurpBeneficiario", "ND");
+        asignarSiVacio(node, "institucionOperante", "90646");
+        asignarSiVacio(node, "tipoPago", "1");
+        asignarSiVacio(node, "empresa", "CAJA_RDAM");
+        asignarSiVacio(node, "latitud", "0.0");
+        asignarSiVacio(node, "longitud", "0.0");
+    }
+
+    private static void asignarSiVacio(ObjectNode node, String campo, String valorDefault) {
+        if (!node.hasNonNull(campo) || node.get(campo).asText().isBlank()) {
+            node.put(campo, valorDefault);
+        }
     }
 
     private static String quitarComillasExtremos(String s) {

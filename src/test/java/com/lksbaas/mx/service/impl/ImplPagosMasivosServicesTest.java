@@ -11,6 +11,7 @@ import com.lksbaas.mx.service.security.SeguridadTransaccionalHelper;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -21,8 +22,10 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -154,5 +157,64 @@ class ImplPagosMasivosServicesTest {
                 () -> pagosMasivosServices.registrarSPEI(root)
         );
         assertTrue(ex.getMessage().contains("250"));
+    }
+
+    @Test
+    @DisplayName("registrarSPEI masivo asigna rfcCurpOrdenante ND y defaults STP cuando el front no los envia")
+    void testRegistrarSpeiMasivo_AsignaDefaultsStpYFirma() throws Exception {
+        ReflectionTestUtils.setField(pagosMasivosServices, "stpEmulacionEnabled", true);
+        ReflectionTestUtils.setField(pagosMasivosServices, "queryInsertarDispersionesMasivo", "SELECT spei.crud_orden_masivo(?::jsonb)");
+
+        Prospecto p = new Prospecto();
+        p.setNumeroCliente("31");
+        p.setClabe("646180606500000893");
+
+        when(seguridadHelper.obtenerProspectoAutenticado()).thenReturn(p);
+        when(seguridadHelper.resolverTipoCuenta("646180606500000893")).thenReturn("40");
+        when(seguridadHelper.resolverNombreOrdenante(p)).thenReturn("SEFINOM S.A. de C.V.");
+        when(utils.obtenerFechaOperacion()).thenReturn(Map.of("fechaOperacion", "20261222"));
+        when(utils.generarUltimaClaveRastreo()).thenReturn(Map.of("nuevaClave", "646RDAMB2026122200001508"));
+        when(utils.obtenerNumeroSecuencialDesdeClave("646RDAMB2026122200001508")).thenReturn("1508");
+        when(jdbcTemplate.update(anyString(), any(Object[].class))).thenReturn(1);
+        when(saldos.validarSaldoCliente(eq("31"), any(), eq(1))).thenReturn(true);
+        when(firma.generarCadenaFirma(any(ObjectNode.class))).thenAnswer(inv -> {
+            ImplFirmaServices realFirma = new ImplFirmaServices();
+            return realFirma.generarCadenaFirma(inv.getArgument(0));
+        });
+        when(firma.firmarDatos(anyString())).thenReturn("FIRMA_OK");
+        when(service.execQueryDinamico1Param(any(), anyString()))
+                .thenReturn("{\"id\":101,\"monto\":100.00}");
+
+        ObjectNode request = mapper.createObjectNode();
+        request.put("idempotencyKey", "LOTE_31_TEST_DEFAULTS");
+        request.put("tokenAutorizacion", "tok-valido");
+        ObjectNode item = request.putArray("pago").addObject();
+        item.put("nombreBeneficiario", "JUAN PEREZ");
+        item.put("cuentaBeneficiario", "012028015499143465");
+        item.put("institucionContraparte", "40012");
+        item.put("monto", "100.00");
+        item.put("conceptoPago", "NOMINA");
+        item.put("referenciaNumerica", "123456");
+        item.put("tipoCuentaBeneficiario", "40");
+        // Omitidos intencionalmente igual que TransferenciasPage.tsx:
+        // rfcCurpOrdenante, rfcCurpBeneficiario, institucionOperante, tipoPago, empresa, latitud, longitud
+
+        String resp = pagosMasivosServices.registrarSPEI(request);
+        assertNotNull(resp);
+        var jsonResp = mapper.readTree(resp);
+        assertEquals("0", jsonResp.get("codigo").asText());
+        assertEquals(1, jsonResp.get("exitosos").asInt());
+        assertEquals(0, jsonResp.get("fallidos").asInt());
+
+        ArgumentCaptor<ObjectNode> captor = ArgumentCaptor.forClass(ObjectNode.class);
+        verify(firma).generarCadenaFirma(captor.capture());
+        ObjectNode ordenFirmada = captor.getValue();
+        assertEquals("ND", ordenFirmada.get("rfcCurpOrdenante").asText());
+        assertEquals("ND", ordenFirmada.get("rfcCurpBeneficiario").asText());
+        assertEquals("90646", ordenFirmada.get("institucionOperante").asText());
+        assertEquals("1", ordenFirmada.get("tipoPago").asText());
+        assertEquals("CAJA_RDAM", ordenFirmada.get("empresa").asText());
+        assertEquals("0.0", ordenFirmada.get("latitud").asText());
+        assertEquals("0.0", ordenFirmada.get("longitud").asText());
     }
 }
