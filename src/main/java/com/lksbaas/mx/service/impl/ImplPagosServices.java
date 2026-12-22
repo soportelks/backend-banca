@@ -208,6 +208,7 @@ public class ImplPagosServices {
             if (clabeReal.startsWith("646")) {
                 pagoNode.put("institucionOperante", "90646");
             }
+            asignarDefaultsStp(pagoNode);
 
             // Calcular comisión y saldo mínimo en servidor antes de validar saldo y enviar a STP
             Map<String, Object> comisionResponse = comiciones.obtenerComisionesPorNumeroCliente(numeroClienteReal);
@@ -650,6 +651,22 @@ public class ImplPagosServices {
             return Map.of(
                     KEY_CODIGO, 1,
                     KEY_MENSAJE, "Error al procesar la solicitud: " + e.getMessage());
+        }
+    }
+
+    private static void asignarDefaultsStp(ObjectNode node) {
+        asignarSiVacio(node, "rfcCurpOrdenante", "ND");
+        asignarSiVacio(node, "rfcCurpBeneficiario", "ND");
+        asignarSiVacio(node, "institucionOperante", "90646");
+        asignarSiVacio(node, "tipoPago", "1");
+        asignarSiVacio(node, "empresa", "CAJA_RDAM");
+        asignarSiVacio(node, "latitud", "0.0");
+        asignarSiVacio(node, "longitud", "0.0");
+    }
+
+    private static void asignarSiVacio(ObjectNode node, String campo, String valorDefault) {
+        if (!node.hasNonNull(campo) || node.get(campo).asText().isBlank()) {
+            node.put(campo, valorDefault);
         }
     }
 
